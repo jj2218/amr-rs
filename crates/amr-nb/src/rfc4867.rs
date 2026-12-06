@@ -326,14 +326,14 @@ fn write_frame(w: &mut BitWriter, f: &Frame, ft: u8) {
     match ft {
         0..=7 => {
             for &i in REORDER[ft as usize] {
-                w.put(f.bits[i as usize] as u32 & 1, 1);
+                w.put(u32::from(f.bits[i as usize] == 1), 1);
             }
         }
         FT_SID => {
             // TS 26.101 4.2.3: a SID_FIRST frame's comfort-noise bits are set to 0.
             let first = f.frame_type == RxFrameType::SidFirst;
             for &b in &f.bits[..SID_BITS] {
-                w.put(if first { 0 } else { b as u32 & 1 }, 1);
+                w.put(u32::from(!first && b == 1), 1);
             }
             w.put(u32::from(f.frame_type != RxFrameType::SidFirst), 1);
             w.put((f.mode as u32).reverse_bits() >> 29, 3);

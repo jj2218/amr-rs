@@ -18,7 +18,8 @@ if [ "$(cargo fuzz --version 2>/dev/null)" != "cargo-fuzz $CARGO_FUZZ" ]; then
 fi
 
 if [ "$want" = all ]; then
-  targets=$(basename -s .rs fuzz/*/fuzz_targets/*.rs)
+  # files defining a target (a shared helper module, e.g. common.rs, is none)
+  targets=$(basename -s .rs $(grep -l 'fuzz_target!' fuzz/*/fuzz_targets/*.rs))
 else
   targets=$want
 fi

@@ -12,18 +12,21 @@ check:
 rules:
     @bash scripts/export-guard.sh
 
-# The published codec crates present in this checkout, as `-p` arguments: recipe bodies stay the
-# same in every product (a product's justfile copies them; doctor compares them).
-export CODECS := `for c in amr-nb amr-wb lc3 vorbis-enc; do [ -d crates/$c ] && printf -- '-p %s ' $c; done; true`
+# The published codec crates present in this checkout (`crates/*/` but the `-sys` oracles), as
+# `-p` arguments: recipe bodies stay the same in every product (a product's justfile copies them;
+# doctor compares them). FEATURED: those with cargo features (a `--no-default-features` pass).
+export CODECS := `for c in crates/*/; do c=${c%/}; c=${c#crates/}; case $c in *-sys) ;; *) printf -- '-p %s ' $c ;; esac; done; true`
+export FEATURED := `for c in crates/*/; do c=${c%/}; c=${c#crates/}; case $c in *-sys) ;; *) grep -q '^\[features\]' crates/$c/Cargo.toml && printf -- '-p %s ' $c ;; esac; done; true`
 
 fmt-check:
     cargo fmt --all --check
-    for m in fuzz/*/Cargo.toml; do cargo fmt --manifest-path "$m" --check; done
+    for m in fuzz/*/Cargo.toml; do cargo fmt --manifest-path "$m" --check || exit 1; done
 
 lint: opencore vectors msrv
     RUSTFLAGS="--cfg oracle" cargo clippy --workspace --all-targets --locked -- -D warnings
     RUSTFLAGS="--cfg oracle --cfg portable" CARGO_TARGET_DIR=target/portable cargo clippy $CODECS --all-targets --locked -- -D warnings
-    for m in fuzz/*/Cargo.toml; do cargo clippy --manifest-path "$m" --locked -- -D warnings; done
+    [ -z "$FEATURED" ] || RUSTFLAGS="--cfg oracle" CARGO_TARGET_DIR=target/nofeat cargo clippy $FEATURED --no-default-features --all-targets --locked -- -D warnings
+    for m in fuzz/*/Cargo.toml; do cargo clippy --manifest-path "$m" --locked -- -D warnings || exit 1; done
     cargo clippy -q $CODECS --lib --locked --target aarch64-unknown-linux-gnu -- -D warnings
     RUSTDOCFLAGS="-D warnings" cargo doc -q $CODECS --no-deps --locked
 
@@ -51,7 +54,7 @@ test-aarch64: opencore vectors
 vectors:
     @bash scripts/vectors.sh
 
-# Codec conformance, one summary line per run: each codec crate present, bit-exact vs its oracle (its conformance tests name the set: AMR the 3GPP vectors and reference C, LC3 liblc3 on the SIG operating points, Vorbis aoTuV's Ogg streams; pinned deviations counted, not failed)
+# Codec conformance, one summary line per run: each codec crate present, bit-exact vs its oracle (its conformance tests name the set: AMR the 3GPP vectors and reference C, LC3 liblc3 on the SIG operating points, Vorbis aoTuV's Ogg streams, sample-rate libsamplerate's process, callback and simple APIs; pinned deviations counted, not failed)
 conform: opencore vectors
     @bash scripts/conform.sh
 
@@ -72,7 +75,7 @@ perf: opencore vectors
 profile: opencore vectors
     @bash scripts/profile.sh
 
-# Fuzz (nightly + cargo-fuzz, installed on first use; fuzz/<product>/), each codec vs its C oracle: AMR (nb_*, wb_*) the rfc4867 readers, the decoder and the encoder vs the 3GPP reference C; lc3_decode_vs_c, lc3_encode_vs_c: the LC3 decoder and encoder vs liblc3; lc3_api: any configuration, PCM and bytes, no panic; vorbis_encode_vs_c: the Vorbis encoder vs aoTuV; vorbis_encode_api: any f32 and configuration, no panic, lewton decodes
+# Fuzz (nightly + cargo-fuzz, installed on first use; fuzz/<product>/), each codec vs its C oracle: AMR (nb_*, wb_*) the rfc4867 readers, the decoder and the encoder vs the 3GPP reference C; lc3_decode_vs_c, lc3_encode_vs_c: the LC3 decoder and encoder vs liblc3; lc3_api: any configuration, PCM and bytes, no panic; vorbis_encode_vs_c: the Vorbis encoder vs aoTuV; vorbis_encode_api: any f32 and configuration, no panic, lewton decodes; lsr_vs_c: sample-rate vs strict libsamplerate (process and callback APIs); lsr_api: any call sequence, a panicking callback, no panic
 [positional-arguments]
 fuzz target="all" seconds="60": vectors
     @bash scripts/fuzz.sh "$1" "$2"

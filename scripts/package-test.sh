@@ -7,6 +7,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# The lockfile's crates.io dependencies (dev ones included) into the local cache first: the
+# offline test resolves from it (a fresh CI runner has none: sample-rate 0.1.0's CI, `rustfft`).
+cargo fetch -q --locked
 for c in "$@"; do
     cargo package -q -p "$c" --allow-dirty --locked
     v=$(cargo metadata --format-version 1 --no-deps | python3 -I -c \

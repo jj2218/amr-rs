@@ -346,8 +346,17 @@ pub(super) fn lag_max_wgh(
         *t = wmul(c, w);
     }
     if wght_flg > 0 {
-        let w2 = &CORRWEIGHT[(123 + lag_min as isize - old_lag as isize) as usize..];
-        for (t, &w) in t[lag_min..=lag_max].iter_mut().zip(w2) {
+        // The closed-loop lag can reach PIT_MAX + 1 = 144 and become `old_lag` via the median:
+        // then the C reads corrweight[-1] (undefined). Those lags take corrweight[0]; every
+        // in-bounds weight stays the C's.
+        let off = 123 + lag_min as isize - old_lag as isize;
+        let lo = off.min(0).unsigned_abs();
+        let tw = &mut t[lag_min..=lag_max];
+        for t in &mut tw[..lo] {
+            *t = wmul(*t, CORRWEIGHT[0]);
+        }
+        let w2 = &CORRWEIGHT[off.max(0) as usize..];
+        for (t, &w) in tw[lo..].iter_mut().zip(w2) {
             *t = wmul(*t, w);
         }
     }

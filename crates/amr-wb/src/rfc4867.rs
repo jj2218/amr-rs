@@ -328,14 +328,14 @@ fn write_frame(w: &mut BitWriter, f: &Frame, ft: u8) {
     match ft {
         0..=8 => {
             for &i in SORT[ft as usize] {
-                w.put(f.bits[i as usize] as u32 & 1, 1);
+                w.put(u32::from(f.bits[i as usize] != 0), 1);
             }
         }
         FT_SID => {
             // SID_FIRST: zeros, as the reference's MIME writer (`Write_serial`) sends.
             let first = f.frame_type == RxFrameType::SidFirst;
             for &b in &f.bits[..SID_BITS] {
-                w.put(if first { 0 } else { b as u32 & 1 }, 1);
+                w.put(u32::from(!first && b != 0), 1);
             }
             w.put(u32::from(!first), 1);
             w.put(f.mode as u32, 4);

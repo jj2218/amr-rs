@@ -741,7 +741,7 @@ fn bits2prm(
     for (p, &w) in prm.iter_mut().zip(widths) {
         let mut v: i16 = 0;
         for &bit in &bits[b..b + w as usize] {
-            v = (v << 1) | bit;
+            v = (v << 1) | (bit == 1) as i16; // the C's `Bin2int`: only BIT_1 counts
         }
         *p = v;
         b += w as usize;

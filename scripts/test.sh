@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# `just test`: the codec tests in three configurations: runtime AVX2 dispatch (the whole
-# workspace), the portable path (src/simd.rs compiled out), and the vectors with the SSE2
-# kernels' array forms. Each configuration builds once (`--no-run`, the three builds in
-# parallel, separate target dirs); then every test binary of every configuration runs at once,
-# from its package directory as cargo runs it, plus the doc tests. `cargo test` runs a
+# `just test`: the codec tests in five configurations: runtime AVX2 dispatch (the whole
+# workspace), the portable path (src/simd.rs compiled out), SSE4.1 (the lib tests of crates with
+# an SSE4.1 `cfg!` branch), no default features (crates with features), and the vectors with
+# the SSE2 kernels' array forms. Each
+# configuration builds once (`--no-run`, the builds in parallel, separate target dirs); then
+# every test binary of every configuration runs at once, from its package directory as cargo
+# runs it, plus the doc tests. `cargo test` runs a
 # configuration's binaries one after another (277 + 260 + 27 s serially; the longest single
 # test, the reference encoder on the WB vectors, is serial by design). One line per binary run;
 # a failing run's whole log. The C-oracle tests (C_ONLY) run once per change of their inputs.
@@ -16,12 +18,20 @@ logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
 
 # every codec crate present (a product export has a subset), not the *-sys oracles
-pkgs=$(for c in crates/*/; do c=${c%/}; c=${c#crates/}; [[ $c == *-sys ]] || printf -- '-p %s ' "$c"; done)
+# (aarch64: the codecs, and the -sys crates whose own tests pin the C oracle on that target)
+pkgs=$(for c in crates/*/; do c=${c%/}; c=${c#crates/}; [[ $c == *-sys && ! -e crates/$c/tests/oracle.rs ]] || printf -- '-p %s ' "$c"; done)
 # --cfg portable only changes crates with SIMD kernels (src/simd.rs): the rest would run twice
 simd=$(for c in crates/*/src/simd.rs; do [ -e "$c" ] || continue; c=${c#crates/}; printf -- '-p %s ' "${c%%/*}"; done)
 # --cfg oracle: the C-oracle unit tests in src/ (out of a published `.crate`: package-test.sh)
 configs=("dispatch|--cfg oracle|target|--workspace")
 [ -z "$simd" ] || configs+=("portable|--cfg oracle --cfg portable|target/portable|$simd")
+# a `cfg!(target_feature = "sse4.1")` branch is otherwise compiled out on x86-64: its lib tests
+sse41=$(grep -rl 'target_feature = "sse4' crates/*/src 2>/dev/null | cut -d/ -f2 | sort -u | sed 's/^/-p /')
+grep -qw sse4_1 /proc/cpuinfo 2>/dev/null || sse41=""  # its binaries would SIGILL here
+[ -z "$sse41" ] || configs+=("sse41|--cfg oracle -C target-feature=+sse4.1|target/sse41|--lib $(echo $sse41)")
+# cargo features (sample-rate: the sinc tables): none of them, the converters `new` refuses skipped
+nofeat=$(for c in crates/*/; do c=${c%/}; c=${c#crates/}; [[ $c == *-sys ]] || ! grep -q '^\[features\]' "crates/$c/Cargo.toml" || printf -- '-p %s ' "$c"; done)
+[ -z "$nofeat" ] || configs+=("nofeat|--cfg oracle|target/nofeat|--no-default-features $nofeat")
 [ ! -d crates/amr-nb ] ||
     configs+=("arrays|--cfg oracle --cfg portable --cfg amr_nb_arrays|target/arrays|--release -p amr-nb --test conformance")
 runner=()
@@ -49,13 +59,13 @@ build() {
 # configuration, so only the dispatch run has them.
 C_ONLY=(c_oracle_with_homing_is_bit_exact c_encoder_oracle_with_homing_is_bit_exact
     c_encoder_oracle_sync c_decoders_on_vectors reference_encoder_on_vectors
-    vo_amrwbenc_on_vectors no_vector_has_no_data_mid_speech spike_hashes)
+    vo_amrwbenc_on_vectors no_vector_has_no_data_mid_speech spike_hashes oracle_hashes)
 # Their result depends only on the inputs below (C sources and vectors are SHA-pinned by the
 # fetch scripts; the C build: the compiler's version, the cc crate's version, every CC/CFLAGS
 # environment variable): a passing dispatch run stamps the inputs' hash, and later runs skip
 # them while it is unchanged (the TS 26.173 reference encoder alone is ~125 s of every check).
 c_key=$({
-    find crates/*-sys crates/*/tests $(ls scripts/{fetch,vectors,opencore,liblc3,aotuv}.sh scripts/strict_c.rs 2>/dev/null) \
+    find crates/*-sys crates/*/tests $(ls scripts/{fetch,vectors,opencore,liblc3,aotuv,libsamplerate}.sh scripts/strict_c.rs 2>/dev/null) \
         -type f | sort | xargs sha256sum
     ${CC:-cc} --version 2>&1
     grep -A1 '^name = "cc"$' Cargo.lock
@@ -67,10 +77,22 @@ c_cached=false
 skips() {
     [ "$1" = dispatch ] && ! $c_cached && return
     printf -- '--exact\n'
-    printf -- '--skip\n%s\n' "${C_ONLY[@]}"
+    local t
+    for t in "${C_ONLY[@]}"; do
+        # aarch64: the -sys crates' oracle pins run (the C on that target), the rest is skipped
+        [ "$1" = aarch64 ] && [ "$t" = oracle_hashes ] && continue
+        printf -- '--skip\n%s\n' "$t"
+    done
 }
 rc=0
 pids=()
+# Every target dir made first, one by one: cargo creates a missing one atomically (a temp dir
+# beside it, renamed), and the parallel builds below raced on that under a fresh `target/`
+# (vorbis-enc-rs CI, 2026-12-05: "No such file or directory ... target/sse41XXXXXX").
+for c in "${configs[@]}"; do
+    IFS='|' read -r _ _ dir _ <<<"$c"
+    mkdir -p "$dir"
+done
 for c in "${configs[@]}"; do
     IFS='|' read -r name flags dir args <<<"$c"
     build "$name" "$flags" "$dir" "$args" &

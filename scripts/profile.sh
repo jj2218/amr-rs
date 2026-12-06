@@ -11,7 +11,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # the first codec crate present (a product export has a subset)
-first_codec() { for c in amr-nb amr-wb lc3 vorbis-enc; do [ -d crates/$c ] && { echo $c; return; }; done; }
+# the codec crates present (crates/*/ but the -sys oracles), as test.sh and the justfile's CODECS
+codecs() { for c in crates/*/; do c=${c%/}; c=${c#crates/}; [[ $c == *-sys ]] || echo "$c"; done; }
+first_codec() { codecs | head -1; }
 crate=${CRATE:-$(first_codec)}  # CRATE=<codec>: another one present
 mod=${crate//-/_}
 src=target/profile-src

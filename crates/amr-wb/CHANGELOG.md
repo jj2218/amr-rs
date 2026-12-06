@@ -3,6 +3,11 @@
 One section per release, newest first. The release commit in the repository carries the
 section of each crate it releases.
 
+## 0.4.4 (2026-12-06)
+Fixed
+- `rfc4867::write_storage`/`write_rtp` pack a bit as the decoder reads it (any non-zero value
+  is a 1 bit; they took the lowest bit, so 2 was written as 0).
+
 ## 0.4.3 (2026-11-21)
 Changed
 - Faster decoder with AVX2 (the synthesis history terms as `pmaddwd` pairs: ~7%) and faster

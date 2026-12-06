@@ -24,5 +24,8 @@ run amr-wb "bit-exact|bit sync" --test enc_conformance
 WB_STRESS_STREAMS=200 run amr-wb "bit-exact|differs" --test vs_ref
 run amr-wb "bit-exact|differs" --test enc_vs_ref
 run lc3 "bit-exact|byte-identical" --test conformance
-run vorbis-enc "byte-identical" --lib analysis::vs_c
+# the C-oracle unit tests are behind cfg(oracle) (not in the published .crate)
+oracle() { RUSTFLAGS="${RUSTFLAGS:-} --cfg oracle" CARGO_TARGET_DIR=target/conform-oracle run "$@"; }
+oracle vorbis-enc "byte-identical" --lib analysis::vs_c
+oracle sample-rate "bit-exact" --lib vs_c
 exit $rc

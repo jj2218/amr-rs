@@ -3,6 +3,17 @@
 One section per release, newest first. The release commit in the repository carries the
 section of each crate it releases.
 
+## 0.2.3 (2026-12-06)
+Fixed
+- The encoder panicked at 10.2 kbit/s on strongly periodic input (a pulse train with a period
+  near 143 samples): the closed-loop pitch lag can reach 144, where the C reads one element
+  before its weighting table (undefined). That lag now takes the table's first weight; every
+  other weight, and the 3GPP test vectors, are unchanged.
+- `Decoder::decode` panicked on serial bits other than 0 and 1. Any value other than 1 now
+  reads as 0, as the C's `Bin2int` does, so the output matches the reference for any input.
+- `rfc4867::write_storage`/`write_rtp` pack a bit as the decoder reads it (only 1 is a 1 bit;
+  they took the lowest bit, so 3 was written as 1).
+
 ## 0.2.2 (2026-11-21)
 Fixed
 - `cargo test` from the published crate: the tests against the C references (dev-only, not
