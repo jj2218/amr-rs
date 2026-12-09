@@ -670,19 +670,14 @@ mod vs_ref {
 
     // The TS 26.073 reference, in the shape of the opencore functions these tests were written
     // against (`o`: its overflow flag, sticky; table arguments unused).
-    unsafe extern "C" {
-        fn ref_dtx_dec_reset(st: *mut CDtxDecState) -> i32;
-        fn ref_dtx_dec_activity_update(st: *mut CDtxDecState, lsf: *mut i16, frame: *mut i16);
-        fn ref_rx_dtx_handler(st: *mut CDtxDecState, frame_type: i32) -> i32;
-        fn ref_pseudonoise(reg: *mut i32, n: i16) -> i16;
-        fn ref_build_CN_code(seed: *mut i32, cod: *mut i16);
-        fn ref_build_CN_param(seed: *mut i16, n: i16, sizes: *const i16, parm: *mut i16);
-        fn ref_A_Refl(a: *mut i16, refl: *mut i16);
-    }
-    use crate::testutil::with_ref;
+    use ref26073_sys::with_ref;
+    use ref26073_sys::{
+        ref_A_Refl, ref_build_CN_code, ref_build_CN_param, ref_dtx_dec_activity_update,
+        ref_dtx_dec_reset, ref_pseudonoise, ref_rx_dtx_handler,
+    };
     const NO: *mut i32 = std::ptr::null_mut();
     unsafe fn dtx_dec_reset(st: *mut CDtxDecState) -> i16 {
-        with_ref(NO, || unsafe { ref_dtx_dec_reset(st) }) as i16
+        (unsafe { with_ref(NO, || ref_dtx_dec_reset(st.cast())) }) as i16
     }
     unsafe fn dtx_dec_activity_update(
         st: *mut CDtxDecState,
@@ -690,17 +685,17 @@ mod vs_ref {
         frame: *mut i16,
         o: *mut i32,
     ) {
-        with_ref(o, || unsafe { ref_dtx_dec_activity_update(st, lsf, frame) })
+        unsafe { with_ref(o, || ref_dtx_dec_activity_update(st.cast(), lsf, frame)) }
     }
     unsafe fn rx_dtx_handler(st: *mut CDtxDecState, frame_type: i32, o: *mut i32) -> i32 {
-        with_ref(o, || unsafe { ref_rx_dtx_handler(st, frame_type) })
+        unsafe { with_ref(o, || ref_rx_dtx_handler(st.cast(), frame_type)) }
     }
     unsafe fn c_pseudonoise(reg: *mut i32, n: i16) -> i16 {
-        with_ref(NO, || unsafe { ref_pseudonoise(reg, n) })
+        unsafe { with_ref(NO, || ref_pseudonoise(reg, n)) }
     }
     #[allow(non_snake_case)]
     unsafe fn build_CN_code(seed: *mut i32, cod: *mut i16, o: *mut i32) {
-        with_ref(o, || unsafe { ref_build_CN_code(seed, cod) })
+        unsafe { with_ref(o, || ref_build_CN_code(seed, cod)) }
     }
     #[allow(non_snake_case)]
     unsafe fn build_CN_param(
@@ -711,11 +706,11 @@ mod vs_ref {
         _win: *const i16,
         o: *mut i32,
     ) {
-        with_ref(o, || unsafe { ref_build_CN_param(seed, n, sizes, parm) })
+        unsafe { with_ref(o, || ref_build_CN_param(seed, n, sizes, parm)) }
     }
     #[allow(non_snake_case)]
     unsafe fn A_Refl(a: *mut i16, refl: *mut i16, o: *mut i32) {
-        with_ref(o, || unsafe { ref_A_Refl(a, refl) })
+        unsafe { with_ref(o, || ref_A_Refl(a, refl)) }
     }
 
     const TYPES: [RxFrameType; 8] = [

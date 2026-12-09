@@ -50,10 +50,10 @@ Measured, with the recipe that reproduces each number, in
   (4.5 vs 13.6 µs per 20 ms frame), encoder ≈2.25× (24.2 vs 54.6 µs; per mode 2.08–2.39×).
   One pinned P-core of an i7-12700H (±5%), 2026-11-14; x86-64 baseline build with runtime AVX2
   dispatch. Without the AVX2 paths (`--cfg portable`): decoder 3.02×, encoder 1.78×.
-- **Twelve defects found in the legacy C** (opencore-amr), each absent in this port, found by
+- **Thirteen defects found in the legacy C** (opencore-amr), each absent in this port, found by
   the vectors, differential tests, valgrind, inspection and fuzzing: no encoder/decoder homing;
-  a `const` input buffer overwritten; an uninitialised read and two undefined-behaviour cases
-  (signed overflow, an oversized shift); no PCM written for frame types 9–14; no input length
+  a `const` input buffer overwritten; an uninitialised read and three undefined-behaviour cases
+  (signed overflow, an oversized shift, an out-of-bounds table read); no PCM written for frame types 9–14; no input length
   check; the quality bit ignored; no VAD option 2; wrapping arithmetic where TS 26.073
   saturates; an unreachable overflow path; a comfort-noise energy clamp.
 - **Safe Rust**: the only `unsafe` is `src/simd.rs` (runtime AVX2 dispatch, SSE2 kernels),

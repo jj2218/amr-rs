@@ -544,47 +544,29 @@ mod vs_ref {
     // against (`o`/`f`: its overflow flag; table and mean arguments unused: the reference has
     // its own). opencore only for the table set the tests pass around. The reference's flag is
     // global and sticky, so the asserts compare values and state only.
-    unsafe extern "C" {
-        fn get_const_tbls(t: *mut std::ffi::c_void); // opaque: gains declares it too
-        fn ref_Lsf_lsp(lsf: *const i16, lsp: *mut i16, m: i16);
-        fn ref_Lsp_lsf(lsp: *const i16, lsf: *mut i16, m: i16);
-        fn ref_Reorder_lsf(lsf: *mut i16, min_dist: i16, n: i16);
-        fn ref_Lsp_Az(lsp: *const i16, a: *mut i16);
-        fn ref_Int_lpc_1and3(o: *const i16, m: *const i16, n: *const i16, az: *mut i16);
-        fn ref_Int_lpc_1and3_2(o: *const i16, m: *const i16, n: *const i16, az: *mut i16);
-        fn ref_Int_lpc_1to3(o: *const i16, n: *const i16, az: *mut i16);
-        fn ref_Int_lpc_1to3_2(o: *const i16, n: *const i16, az: *mut i16);
-        fn ref_Int_lsf(o: *const i16, n: *const i16, i_subfr: i16, out: *mut i16);
-        fn ref_D_plsf_reset(st: *mut CDPlsfState) -> i32;
-        fn ref_Init_D_plsf_3(st: *mut CDPlsfState, index: i16);
-        fn ref_D_plsf_3(st: *mut CDPlsfState, mode: i32, bfi: i16, ind: *const i16, q: *mut i16);
-        fn ref_D_plsf_5(
-            st: *mut CDPlsfState,
-            bfi: i16,
-            indice: *const i16,
-            lsp1_q: *mut i16,
-            lsp2_q: *mut i16,
-        ) -> i32;
-        fn ref_lsp_avg_reset(st: *mut CLspAvgState) -> i32;
-        fn ref_lsp_avg(st: *mut CLspAvgState, lsp: *const i16);
-    }
-    use crate::testutil::with_ref;
+    use opencore_sys::get_const_tbls;
+    use ref26073_sys::with_ref;
+    use ref26073_sys::{
+        ref_D_plsf_3, ref_D_plsf_5, ref_D_plsf_reset, ref_Init_D_plsf_3, ref_Int_lpc_1and3,
+        ref_Int_lpc_1and3_2, ref_Int_lpc_1to3, ref_Int_lpc_1to3_2, ref_Int_lsf, ref_Lsf_lsp,
+        ref_Lsp_Az, ref_Lsp_lsf, ref_Reorder_lsf, ref_lsp_avg, ref_lsp_avg_reset,
+    };
     const NO: *mut i32 = std::ptr::null_mut();
     #[allow(non_snake_case)]
     unsafe fn Lsf_lsp(lsf: *const i16, lsp: *mut i16, m: i16, o: *mut i32) {
-        with_ref(o, || unsafe { ref_Lsf_lsp(lsf, lsp, m) })
+        unsafe { with_ref(o, || ref_Lsf_lsp(lsf, lsp, m)) }
     }
     #[allow(non_snake_case)]
     unsafe fn Lsp_lsf(lsp: *const i16, lsf: *mut i16, m: i16, o: *mut i32) {
-        with_ref(o, || unsafe { ref_Lsp_lsf(lsp, lsf, m) })
+        unsafe { with_ref(o, || ref_Lsp_lsf(lsp, lsf, m)) }
     }
     #[allow(non_snake_case)]
     unsafe fn Reorder_lsf(lsf: *mut i16, min_dist: i16, n: i16, o: *mut i32) {
-        with_ref(o, || unsafe { ref_Reorder_lsf(lsf, min_dist, n) })
+        unsafe { with_ref(o, || ref_Reorder_lsf(lsf, min_dist, n)) }
     }
     #[allow(non_snake_case)]
     unsafe fn Lsp_Az(lsp: *const i16, a: *mut i16, o: *mut i32) {
-        with_ref(o, || unsafe { ref_Lsp_Az(lsp, a) })
+        unsafe { with_ref(o, || ref_Lsp_Az(lsp, a)) }
     }
     #[allow(non_snake_case)]
     unsafe fn Int_lpc_1and3(
@@ -594,7 +576,7 @@ mod vs_ref {
         az: *mut i16,
         f: *mut i32,
     ) {
-        with_ref(f, || unsafe { ref_Int_lpc_1and3(o, m, n, az) })
+        unsafe { with_ref(f, || ref_Int_lpc_1and3(o, m, n, az)) }
     }
     #[allow(non_snake_case)]
     unsafe fn Int_lpc_1and3_2(
@@ -604,27 +586,27 @@ mod vs_ref {
         az: *mut i16,
         f: *mut i32,
     ) {
-        with_ref(f, || unsafe { ref_Int_lpc_1and3_2(o, m, n, az) })
+        unsafe { with_ref(f, || ref_Int_lpc_1and3_2(o, m, n, az)) }
     }
     #[allow(non_snake_case)]
     unsafe fn Int_lpc_1to3(o: *const i16, n: *const i16, az: *mut i16, f: *mut i32) {
-        with_ref(f, || unsafe { ref_Int_lpc_1to3(o, n, az) })
+        unsafe { with_ref(f, || ref_Int_lpc_1to3(o, n, az)) }
     }
     #[allow(non_snake_case)]
     unsafe fn Int_lpc_1to3_2(o: *const i16, n: *const i16, az: *mut i16, f: *mut i32) {
-        with_ref(f, || unsafe { ref_Int_lpc_1to3_2(o, n, az) })
+        unsafe { with_ref(f, || ref_Int_lpc_1to3_2(o, n, az)) }
     }
     #[allow(non_snake_case)]
     unsafe fn Int_lsf(o: *const i16, n: *const i16, i_subfr: i16, out: *mut i16, f: *mut i32) {
-        with_ref(f, || unsafe { ref_Int_lsf(o, n, i_subfr, out) })
+        unsafe { with_ref(f, || ref_Int_lsf(o, n, i_subfr, out)) }
     }
     #[allow(non_snake_case)]
     unsafe fn D_plsf_reset(st: *mut CDPlsfState, _mean_lsf_5: *const i16) -> i16 {
-        with_ref(NO, || unsafe { ref_D_plsf_reset(st) }) as i16
+        (unsafe { with_ref(NO, || ref_D_plsf_reset(st.cast())) }) as i16
     }
     #[allow(non_snake_case)]
     unsafe fn Init_D_plsf_3(st: *mut CDPlsfState, index: i16, _past_rq_init: *const i16) {
-        with_ref(NO, || unsafe { ref_Init_D_plsf_3(st, index) })
+        unsafe { with_ref(NO, || ref_Init_D_plsf_3(st.cast(), index)) }
     }
     #[allow(non_snake_case)]
     unsafe fn D_plsf_3(
@@ -636,7 +618,7 @@ mod vs_ref {
         lsp1_q: *mut i16,
         o: *mut i32,
     ) {
-        with_ref(o, || unsafe { ref_D_plsf_3(st, mode, bfi, indice, lsp1_q) })
+        unsafe { with_ref(o, || ref_D_plsf_3(st.cast(), mode, bfi, indice, lsp1_q)) }
     }
     #[allow(non_snake_case)]
     unsafe fn D_plsf_5(
@@ -648,15 +630,13 @@ mod vs_ref {
         lsp2_q: *mut i16,
         o: *mut i32,
     ) {
-        with_ref(o, || unsafe {
-            ref_D_plsf_5(st, bfi, indice, lsp1_q, lsp2_q)
-        });
+        unsafe { with_ref(o, || ref_D_plsf_5(st.cast(), bfi, indice, lsp1_q, lsp2_q)) };
     }
     unsafe fn lsp_avg_reset(st: *mut CLspAvgState, _mean_lsf_5: *const i16) -> i16 {
-        with_ref(NO, || unsafe { ref_lsp_avg_reset(st) }) as i16
+        (unsafe { with_ref(NO, || ref_lsp_avg_reset(st.cast())) }) as i16
     }
     unsafe fn c_lsp_avg(st: *mut CLspAvgState, lsp: *const i16, o: *mut i32) {
-        with_ref(o, || unsafe { ref_lsp_avg(st, lsp) })
+        unsafe { with_ref(o, || ref_lsp_avg(st.cast(), lsp)) }
     }
 
     const MEAN_LSF_5_IDX: usize = 12;

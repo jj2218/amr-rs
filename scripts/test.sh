@@ -9,8 +9,8 @@
 # configuration's binaries one after another (277 + 260 + 27 s serially; the longest single
 # test, the reference encoder on the WB vectors, is serial by design). One line per binary run;
 # a failing run's whole log. The C-oracle tests (C_ONLY) run once per change of their inputs.
-# TARGET=aarch64 (`just test-aarch64`): one cross-built configuration (the portable code, as on
-# any non-x86 CPU; optimised, overflow checks and debug assertions on), every binary under
+# TARGET=aarch64 (`just test-aarch64`): one cross-built configuration (aarch64's own kernels,
+# NEON where a simd.rs has them, else the portable code; optimised, overflow checks and debug assertions on), every binary under
 # qemu-aarch64. Correctness only: qemu's timing means nothing. No doc tests, no C_ONLY tests.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -57,9 +57,7 @@ build() {
 }
 # Tests of the C oracles and the vectors alone: their results can't depend on the Rust
 # configuration, so only the dispatch run has them.
-C_ONLY=(c_oracle_with_homing_is_bit_exact c_encoder_oracle_with_homing_is_bit_exact
-    c_encoder_oracle_sync c_decoders_on_vectors reference_encoder_on_vectors
-    vo_amrwbenc_on_vectors no_vector_has_no_data_mid_speech spike_hashes oracle_hashes)
+. scripts/lib.sh  # C_ONLY
 # Their result depends only on the inputs below (C sources and vectors are SHA-pinned by the
 # fetch scripts; the C build: the compiler's version, the cc crate's version, every CC/CFLAGS
 # environment variable): a passing dispatch run stamps the inputs' hash, and later runs skip

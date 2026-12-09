@@ -35,32 +35,10 @@ fn cbsearch_matches_c() {
     }
 }
 
-unsafe extern "C" {
-    fn ref_cor_h_x(h: *mut i16, x: *mut i16, dn: *mut i16, sf: i16);
-    fn ref_cor_h_x2(h: *mut i16, x: *mut i16, dn: *mut i16, sf: i16, nb: i16, step: i16);
-    fn ref_set_sign12k2(
-        dn: *mut i16,
-        cn: *mut i16,
-        sign: *mut i16,
-        pos_max: *mut i16,
-        nb_track: i16,
-        ipos: *mut i16,
-        step: i16,
-    );
-    fn ref_search_10and8i40(
-        nb_pulse: i16,
-        step: i16,
-        nb_tracks: i16,
-        dn: *mut i16,
-        rr: *mut [i16; 40],
-        ipos: *mut i16,
-        pos_max: *mut i16,
-        codvec: *mut i16,
-    );
-}
+use ref26073_sys::{ref_cor_h_x, ref_cor_h_x2, ref_search_10and8i40, ref_set_sign12k2};
 
 unsafe fn c_cor_h_x(h: *mut i16, x: *mut i16, dn: *mut i16, sf: i16, o: *mut CFlag) {
-    unsafe { call(o, || ref_cor_h_x(h, x, dn, sf)) }
+    unsafe { with_ref(o, || ref_cor_h_x(h, x, dn, sf)) }
 }
 
 unsafe fn c_cor_h_x2(
@@ -72,7 +50,7 @@ unsafe fn c_cor_h_x2(
     step: i16,
     o: *mut CFlag,
 ) {
-    unsafe { call(o, || ref_cor_h_x2(h, x, dn, sf, nb, step)) }
+    unsafe { with_ref(o, || ref_cor_h_x2(h, x, dn, sf, nb, step)) }
 }
 
 unsafe fn ref_search_10and8i40_w(
@@ -87,7 +65,7 @@ unsafe fn ref_search_10and8i40_w(
     o: *mut CFlag,
 ) {
     unsafe {
-        call(o, || {
+        with_ref(o, || {
             ref_search_10and8i40(nb_pulse, step, nb_tracks, dn, rr, ipos, pos_max, codvec)
         })
     }
@@ -104,7 +82,7 @@ unsafe fn c_set_sign12k2(
     o: *mut CFlag,
 ) {
     unsafe {
-        call(o, || {
+        with_ref(o, || {
             ref_set_sign12k2(dn, cn, sign, pos_max, nb_track, ipos, step)
         })
     }
@@ -896,7 +874,7 @@ pub(crate) fn cb_oc(c: &CbIn, t: &mut CommonAmrTbls) -> CbOut {
             &mut anap,
             c.mode as i32,
             c.sub_nr as i16,
-            t,
+            std::ptr::from_mut(t).cast(),
             &mut o,
         )
     };

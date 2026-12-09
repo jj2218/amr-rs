@@ -217,15 +217,11 @@ mod vs_ref {
 
     // The TS 26.073 reference, in the shape of the opencore functions these tests were
     // written against (`ov`/`o`: its overflow flag; table arguments unused).
-    unsafe extern "C" {
-        fn ref_decode_2i40_9bits(sub: i16, sign: i16, index: i16, cod: *mut i16);
-        fn ref_decode_2i40_11bits(sign: i16, index: i16, cod: *mut i16);
-        fn ref_decode_3i40_14bits(sign: i16, index: i16, cod: *mut i16);
-        fn ref_decode_4i40_17bits(sign: i16, index: i16, cod: *mut i16);
-        fn ref_dec_8i40_31bits(index: *mut i16, cod: *mut i16);
-        fn ref_dec_10i40_35bits(index: *mut i16, cod: *mut i16);
-    }
-    use crate::testutil::with_ref;
+    use ref26073_sys::with_ref;
+    use ref26073_sys::{
+        ref_dec_8i40_31bits, ref_dec_10i40_35bits, ref_decode_2i40_9bits, ref_decode_2i40_11bits,
+        ref_decode_3i40_14bits, ref_decode_4i40_17bits,
+    };
     unsafe fn c_decode_2i40_9bits(
         sub: i16,
         sign: i16,
@@ -234,32 +230,34 @@ mod vs_ref {
         cod: *mut i16,
         o: *mut i32,
     ) {
-        with_ref(o, || unsafe {
-            ref_decode_2i40_9bits(sub, sign, index, cod)
-        })
+        unsafe { with_ref(o, || ref_decode_2i40_9bits(sub, sign, index, cod)) }
     }
     unsafe fn c_decode_2i40_11bits(sign: i16, index: i16, cod: *mut i16) {
-        with_ref(std::ptr::null_mut(), || unsafe {
-            ref_decode_2i40_11bits(sign, index, cod)
-        })
+        unsafe {
+            with_ref(std::ptr::null_mut(), || {
+                ref_decode_2i40_11bits(sign, index, cod)
+            })
+        }
     }
     unsafe fn c_decode_3i40_14bits(sign: i16, index: i16, cod: *mut i16) {
-        with_ref(std::ptr::null_mut(), || unsafe {
-            ref_decode_3i40_14bits(sign, index, cod)
-        })
+        unsafe {
+            with_ref(std::ptr::null_mut(), || {
+                ref_decode_3i40_14bits(sign, index, cod)
+            })
+        }
     }
     unsafe fn c_decode_4i40_17bits(sign: i16, index: i16, _dgray: *const i16, cod: *mut i16) {
-        with_ref(std::ptr::null_mut(), || unsafe {
-            ref_decode_4i40_17bits(sign, index, cod)
-        })
+        unsafe {
+            with_ref(std::ptr::null_mut(), || {
+                ref_decode_4i40_17bits(sign, index, cod)
+            })
+        }
     }
     unsafe fn c_dec_8i40_31bits(index: *mut i16, cod: *mut i16, o: *mut i32) {
-        with_ref(o, || unsafe { ref_dec_8i40_31bits(index, cod) })
+        unsafe { with_ref(o, || ref_dec_8i40_31bits(index, cod)) }
     }
     unsafe fn c_dec_10i40_35bits(index: *mut i16, cod: *mut i16, _dgray: *const i16) {
-        with_ref(std::ptr::null_mut(), || unsafe {
-            ref_dec_10i40_35bits(index, cod)
-        })
+        unsafe { with_ref(std::ptr::null_mut(), || ref_dec_10i40_35bits(index, cod)) }
     }
 
     /// Random value with `n` bits (the parameter's width in the bitstream).

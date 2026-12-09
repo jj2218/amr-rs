@@ -1256,159 +1256,38 @@ pub(crate) static TRACKTABLE: [i16; 20] = [
 #[cfg(all(test, oracle))]
 #[allow(unsafe_code)]
 mod vs_c {
-    use opencore_sys as _; // links the C oracle
-    unsafe extern "C" {
-        #[link_name = "prmno"]
-        static C_PRMNO: [i16; 9];
-        #[link_name = "prmnofsf"]
-        static C_PRMNOFSF: [i16; 8];
-        #[link_name = "bitno_MR475"]
-        static C_BITNO_MR475: [i16; 17];
-        #[link_name = "bitno_MR515"]
-        static C_BITNO_MR515: [i16; 19];
-        #[link_name = "bitno_MR59"]
-        static C_BITNO_MR59: [i16; 19];
-        #[link_name = "bitno_MR67"]
-        static C_BITNO_MR67: [i16; 19];
-        #[link_name = "bitno_MR74"]
-        static C_BITNO_MR74: [i16; 19];
-        #[link_name = "bitno_MR795"]
-        static C_BITNO_MR795: [i16; 23];
-        #[link_name = "bitno_MR102"]
-        static C_BITNO_MR102: [i16; 39];
-        #[link_name = "bitno_MR122"]
-        static C_BITNO_MR122: [i16; 57];
-        #[link_name = "bitno_MRDTX"]
-        static C_BITNO_MRDTX: [i16; 5];
-        #[link_name = "numOfBits"]
-        static C_NUMOFBITS: [i16; 16];
-        #[link_name = "reorderBits_MR475"]
-        static C_REORDERBITS_MR475: [i16; 95];
-        #[link_name = "reorderBits_MR515"]
-        static C_REORDERBITS_MR515: [i16; 103];
-        #[link_name = "reorderBits_MR59"]
-        static C_REORDERBITS_MR59: [i16; 118];
-        #[link_name = "reorderBits_MR67"]
-        static C_REORDERBITS_MR67: [i16; 134];
-        #[link_name = "reorderBits_MR74"]
-        static C_REORDERBITS_MR74: [i16; 148];
-        #[link_name = "reorderBits_MR795"]
-        static C_REORDERBITS_MR795: [i16; 159];
-        #[link_name = "reorderBits_MR102"]
-        static C_REORDERBITS_MR102: [i16; 204];
-        #[link_name = "reorderBits_MR122"]
-        static C_REORDERBITS_MR122: [i16; 244];
-        #[link_name = "numCompressedBytes"]
-        static C_NUMCOMPRESSEDBYTES: [i16; 16];
-        #[link_name = "startPos"]
-        static C_STARTPOS: [i16; 16];
-        #[link_name = "qua_gain_pitch"]
-        static C_QUA_GAIN_PITCH: [i16; 16];
-        #[link_name = "qua_gain_code"]
-        static C_QUA_GAIN_CODE: [i16; 99];
-        #[link_name = "gray"]
-        static C_GRAY: [i16; 8];
-        #[link_name = "dgray"]
-        static C_DGRAY: [i16; 8];
-        #[link_name = "grid"]
-        static C_GRID: [i16; 61];
-        #[link_name = "inv_sqrt_tbl"]
-        static C_INV_SQRT_TBL: [i16; 49];
-        #[link_name = "log2_tbl"]
-        static C_LOG2_TBL: [i16; 33];
-        #[link_name = "table"]
-        static C_TABLE: [i16; 65];
-        #[link_name = "slope"]
-        static C_SLOPE: [i16; 64];
-        #[link_name = "lsp_init_data"]
-        static C_LSP_INIT_DATA: [i16; 10];
-        #[link_name = "overflow_tbl"]
-        static C_OVERFLOW_TBL: [i32; 32];
-        #[link_name = "ph_imp_low_MR795"]
-        static C_PH_IMP_LOW_MR795: [i16; 40];
-        #[link_name = "ph_imp_mid_MR795"]
-        static C_PH_IMP_MID_MR795: [i16; 40];
-        #[link_name = "ph_imp_low"]
-        static C_PH_IMP_LOW: [i16; 40];
-        #[link_name = "ph_imp_mid"]
-        static C_PH_IMP_MID: [i16; 40];
-        #[link_name = "pow2_tbl"]
-        static C_POW2_TBL: [i16; 33];
-        #[link_name = "past_rq_init"]
-        static C_PAST_RQ_INIT: [i16; 80];
-        #[link_name = "mean_lsf_3"]
-        static C_MEAN_LSF_3: [i16; 10];
-        #[link_name = "pred_fac_3"]
-        static C_PRED_FAC_3: [i16; 10];
-        #[link_name = "dico1_lsf_3"]
-        static C_DICO1_LSF_3: [i16; 768];
-        #[link_name = "dico2_lsf_3"]
-        static C_DICO2_LSF_3: [i16; 1536];
-        #[link_name = "dico3_lsf_3"]
-        static C_DICO3_LSF_3: [i16; 2048];
-        #[link_name = "mr515_3_lsf"]
-        static C_MR515_3_LSF: [i16; 512];
-        #[link_name = "mr795_1_lsf"]
-        static C_MR795_1_LSF: [i16; 1536];
-        #[link_name = "mean_lsf_5"]
-        static C_MEAN_LSF_5: [i16; 10];
-        #[link_name = "dico1_lsf_5"]
-        static C_DICO1_LSF_5: [i16; 512];
-        #[link_name = "dico2_lsf_5"]
-        static C_DICO2_LSF_5: [i16; 1024];
-        #[link_name = "dico3_lsf_5"]
-        static C_DICO3_LSF_5: [i16; 1024];
-        #[link_name = "dico4_lsf_5"]
-        static C_DICO4_LSF_5: [i16; 1024];
-        #[link_name = "dico5_lsf_5"]
-        static C_DICO5_LSF_5: [i16; 256];
-        #[link_name = "table_gain_highrates"]
-        static C_TABLE_GAIN_HIGHRATES: [i16; 512];
-        #[link_name = "table_gain_lowrates"]
-        static C_TABLE_GAIN_LOWRATES: [i16; 256];
-        #[link_name = "sqrt_l_tbl"]
-        static C_SQRT_L_TBL: [i16; 50];
-        #[link_name = "window_200_40"]
-        static C_WINDOW_200_40: [i16; 240];
-        #[link_name = "window_160_80"]
-        static C_WINDOW_160_80: [i16; 240];
-        #[link_name = "window_232_8"]
-        static C_WINDOW_232_8: [i16; 240];
-        #[link_name = "WmfDecBytesPerFrame"]
-        static C_WMFDECBYTESPERFRAME: [i16; 16];
-        #[link_name = "If2DecBytesPerFrame"]
-        static C_IF2DECBYTESPERFRAME: [i16; 16];
-        #[link_name = "table_gain_MR475"]
-        static C_TABLE_GAIN_MR475: [i16; 1024];
-        #[link_name = "corrweight"]
-        static C_CORRWEIGHT: [i16; 251];
-        #[link_name = "WmfEncBytesPerFrame"]
-        static C_WMFENCBYTESPERFRAME: [i16; 16];
-        #[link_name = "If2EncBytesPerFrame"]
-        static C_IF2ENCBYTESPERFRAME: [i16; 16];
-        #[link_name = "inter_6"]
-        static C_INTER_6: [i16; 25];
-        #[link_name = "lag_h"]
-        static C_LAG_H: [i16; 10];
-        #[link_name = "lag_l"]
-        static C_LAG_L: [i16; 10];
-        #[link_name = "ch_tbl_sh"]
-        static C_CH_TBL_SH: [i16; 16];
-        #[link_name = "vm_tbl"]
-        static C_VM_TBL: [i16; 90];
-        #[link_name = "hangover_table"]
-        static C_HANGOVER_TABLE: [i16; 20];
-        #[link_name = "burstcount_table"]
-        static C_BURSTCOUNT_TABLE: [i16; 20];
-        #[link_name = "vm_threshold_table"]
-        static C_VM_THRESHOLD_TABLE: [i16; 20];
-        #[link_name = "phs_tbl"]
-        static C_PHS_TBL: [i16; 128];
-        #[link_name = "ii_table"]
-        static C_II_TABLE: [i16; 6];
-        #[link_name = "trackTable"]
-        static C_TRACKTABLE: [i16; 20];
-    }
+    use opencore_sys::{
+        If2DecBytesPerFrame as C_IF2DECBYTESPERFRAME, If2EncBytesPerFrame as C_IF2ENCBYTESPERFRAME,
+        WmfDecBytesPerFrame as C_WMFDECBYTESPERFRAME, WmfEncBytesPerFrame as C_WMFENCBYTESPERFRAME,
+        bitno_MR59 as C_BITNO_MR59, bitno_MR67 as C_BITNO_MR67, bitno_MR74 as C_BITNO_MR74,
+        bitno_MR102 as C_BITNO_MR102, bitno_MR122 as C_BITNO_MR122, bitno_MR475 as C_BITNO_MR475,
+        bitno_MR515 as C_BITNO_MR515, bitno_MR795 as C_BITNO_MR795, bitno_MRDTX as C_BITNO_MRDTX,
+        burstcount_table as C_BURSTCOUNT_TABLE, ch_tbl_sh as C_CH_TBL_SH,
+        corrweight as C_CORRWEIGHT, dgray as C_DGRAY, dico1_lsf_3 as C_DICO1_LSF_3,
+        dico1_lsf_5 as C_DICO1_LSF_5, dico2_lsf_3 as C_DICO2_LSF_3, dico2_lsf_5 as C_DICO2_LSF_5,
+        dico3_lsf_3 as C_DICO3_LSF_3, dico3_lsf_5 as C_DICO3_LSF_5, dico4_lsf_5 as C_DICO4_LSF_5,
+        dico5_lsf_5 as C_DICO5_LSF_5, gray as C_GRAY, grid as C_GRID,
+        hangover_table as C_HANGOVER_TABLE, ii_table as C_II_TABLE, inter_6 as C_INTER_6,
+        inv_sqrt_tbl as C_INV_SQRT_TBL, lag_h as C_LAG_H, lag_l as C_LAG_L, log2_tbl as C_LOG2_TBL,
+        lsp_init_data as C_LSP_INIT_DATA, mean_lsf_3 as C_MEAN_LSF_3, mean_lsf_5 as C_MEAN_LSF_5,
+        mr515_3_lsf as C_MR515_3_LSF, mr795_1_lsf as C_MR795_1_LSF,
+        numCompressedBytes as C_NUMCOMPRESSEDBYTES, numOfBits as C_NUMOFBITS,
+        overflow_tbl as C_OVERFLOW_TBL, past_rq_init as C_PAST_RQ_INIT, ph_imp_low as C_PH_IMP_LOW,
+        ph_imp_low_MR795 as C_PH_IMP_LOW_MR795, ph_imp_mid as C_PH_IMP_MID,
+        ph_imp_mid_MR795 as C_PH_IMP_MID_MR795, phs_tbl as C_PHS_TBL, pow2_tbl as C_POW2_TBL,
+        pred_fac_3 as C_PRED_FAC_3, prmno as C_PRMNO, prmnofsf as C_PRMNOFSF,
+        qua_gain_code as C_QUA_GAIN_CODE, qua_gain_pitch as C_QUA_GAIN_PITCH,
+        reorderBits_MR59 as C_REORDERBITS_MR59, reorderBits_MR67 as C_REORDERBITS_MR67,
+        reorderBits_MR74 as C_REORDERBITS_MR74, reorderBits_MR102 as C_REORDERBITS_MR102,
+        reorderBits_MR122 as C_REORDERBITS_MR122, reorderBits_MR475 as C_REORDERBITS_MR475,
+        reorderBits_MR515 as C_REORDERBITS_MR515, reorderBits_MR795 as C_REORDERBITS_MR795,
+        slope as C_SLOPE, sqrt_l_tbl as C_SQRT_L_TBL, startPos as C_STARTPOS, table as C_TABLE,
+        table_gain_MR475 as C_TABLE_GAIN_MR475, table_gain_highrates as C_TABLE_GAIN_HIGHRATES,
+        table_gain_lowrates as C_TABLE_GAIN_LOWRATES, trackTable as C_TRACKTABLE,
+        vm_tbl as C_VM_TBL, vm_threshold_table as C_VM_THRESHOLD_TABLE,
+        window_160_80 as C_WINDOW_160_80, window_200_40 as C_WINDOW_200_40,
+        window_232_8 as C_WINDOW_232_8,
+    };
 
     #[test]
     fn all_tables_match_c() {

@@ -128,7 +128,7 @@ fn stress_streams_match_reference() {
         }
     }
     println!(
-        "encoder stress streams: {}/{N} bit-exact vs the reference",
+        "conform: encoder stress streams: {}/{N} bit-exact vs the reference",
         N as usize - failing.len()
     );
     assert!(failing.is_empty(), "{failing:#?}");
@@ -196,24 +196,10 @@ fn encoder_output_round_trips_through_awb() {
 fn awb_matches_the_reference_writer() {
     use amr_wb::RxFrameType;
     use amr_wb::rfc4867::{STORAGE_MAGIC, write_storage};
-    use std::ffi::{c_long, c_void};
-    unsafe extern "C" {
-        fn tmpfile() -> *mut c_void;
-        fn ftell(f: *mut c_void) -> c_long;
-        fn rewind(f: *mut c_void);
-        fn fread(p: *mut c_void, size: usize, n: usize, f: *mut c_void) -> usize;
-        fn fclose(f: *mut c_void) -> i32;
-        fn refwb_Init_write_serial(st: *mut *mut c_void) -> i16;
-        fn refwb_Close_write_serial(st: *mut c_void) -> i16;
-        fn refwb_Write_serial(
-            fp: *mut c_void,
-            prms: *mut i16,
-            coding_mode: i16,
-            mode: i16,
-            st: *mut c_void,
-            format: i16,
-        );
-    }
+    use ref26173_sys::{
+        fclose, fread, ftell, refwb_Close_write_serial, refwb_Init_write_serial,
+        refwb_Write_serial, rewind, tmpfile,
+    };
     const MRDTX: i16 = 9;
     let input = speech_with_pauses();
     let mut enc = Encoder::new(Dtx::On);
@@ -255,7 +241,7 @@ fn awb_matches_the_reference_writer() {
         "the .awb bytes differ"
     );
     println!(
-        "awb vs reference Write_serial: {} frames byte-equal ({first_cn} SID_FIRST with CN bits)",
+        "conform: awb vs reference Write_serial: {} frames byte-equal ({first_cn} SID_FIRST with CN bits)",
         frames.len()
     )
 }

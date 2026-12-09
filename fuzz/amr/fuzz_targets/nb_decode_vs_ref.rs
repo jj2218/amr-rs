@@ -24,17 +24,9 @@ const MODES: [Mode; 8] = [
     Mode::MR122,
 ];
 
-unsafe extern "C" {
-    fn ref_Speech_Decode_Frame_init(st: *mut *mut c_void, id: *const u8) -> i32;
-    fn ref_Speech_Decode_Frame_exit(st: *mut *mut c_void);
-    fn ref_Speech_Decode_Frame(
-        st: *mut c_void,
-        mode: i32,
-        serial: *mut i16,
-        frame_type: i32,
-        synth: *mut i16,
-    ) -> i32;
-}
+use ref26073_sys::{
+    ref_Speech_Decode_Frame, ref_Speech_Decode_Frame_exit, ref_Speech_Decode_Frame_init,
+};
 
 const TYPES: [RxFrameType; 8] = [
     RxFrameType::SpeechGood,

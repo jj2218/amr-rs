@@ -83,38 +83,30 @@ pub(crate) fn sqrt_l_exp(l_x: i32, ov: &mut Flag) -> (i32, i16) {
 #[allow(unsafe_code)]
 mod vs_ref {
     use super::*;
-    use crate::testutil::with_ref;
     use crate::testutil::{N, Rng};
+    use ref26073_sys::with_ref;
 
     // The TS 26.073 reference, in the shape of the opencore functions these tests were written
     // against (`o`: its overflow flag).
-    unsafe extern "C" {
-        fn ref_Inv_sqrt(x: i32) -> i32;
-        fn ref_Log2(x: i32, e: *mut i16, f: *mut i16);
-        fn ref_Log2_norm(x: i32, exp: i16, e: *mut i16, f: *mut i16);
-        fn ref_Pow2(e: i16, f: i16) -> i32;
-        fn ref_sqrt_l_exp(x: i32, e: *mut i16) -> i32;
-    }
+    use ref26073_sys::{ref_Inv_sqrt, ref_Log2, ref_Log2_norm, ref_Pow2, ref_sqrt_l_exp};
     #[allow(non_snake_case)]
     unsafe fn Inv_sqrt(x: i32, o: *mut i32) -> i32 {
-        with_ref(o, || unsafe { ref_Inv_sqrt(x) })
+        unsafe { with_ref(o, || ref_Inv_sqrt(x)) }
     }
     #[allow(non_snake_case)]
     unsafe fn Log2(x: i32, e: *mut i16, f: *mut i16, o: *mut i32) {
-        with_ref(o, || unsafe { ref_Log2(x, e, f) })
+        unsafe { with_ref(o, || ref_Log2(x, e, f)) }
     }
     #[allow(non_snake_case)]
     unsafe fn Log2_norm(x: i32, exp: i16, e: *mut i16, f: *mut i16) {
-        with_ref(std::ptr::null_mut(), || unsafe {
-            ref_Log2_norm(x, exp, e, f)
-        })
+        unsafe { with_ref(std::ptr::null_mut(), || ref_Log2_norm(x, exp, e, f)) }
     }
     #[allow(non_snake_case)]
     unsafe fn Pow2(e: i16, f: i16, o: *mut i32) -> i32 {
-        with_ref(o, || unsafe { ref_Pow2(e, f) })
+        unsafe { with_ref(o, || ref_Pow2(e, f)) }
     }
     unsafe fn c_sqrt_l_exp(x: i32, e: *mut i16, o: *mut i32) -> i32 {
-        with_ref(o, || unsafe { ref_sqrt_l_exp(x, e) })
+        unsafe { with_ref(o, || ref_sqrt_l_exp(x, e)) }
     }
 
     #[test]

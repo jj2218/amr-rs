@@ -4,6 +4,11 @@
 //! `dec/src/{d_gain_p,d_gain_c,dec_gain,ec_gains,c_g_aver,ex_ctrl,bgnscd}.cpp`.
 #![allow(clippy::needless_range_loop)] // keep the C loop/index structure
 
+#[cfg_attr(
+    not(all(target_arch = "x86", not(target_feature = "sse2"))),
+    allow(unused_imports)
+)]
+use crate::basic_op::abs_s;
 use crate::basic_op::{
     Flag, MAX_16, MAX_32, MIN_16, MIN_32, add, div_s, l_add, l_add_energy, l_mac, l_msu, l_mult,
     l_shl, l_shr, l_sub, mpy_32_16, mult, norm_l, norm_s, round, shl, shr, shr_r, sub,
@@ -484,6 +489,10 @@ impl CbGainAverageState {
 /// - The shift 2 + shift1 − shift2 = 1 + e2 − e1 ∈ [−13, 15], so the term is ⌊q·2^(e1 − e2 − 1)⌋
 ///   (an exact f32 product), clamped at MAX_16 (`shl`'s saturation; q > 0).
 /// - The terms are ≥ 0: the `add` chain is min(Σ, MAX_16), setting ov iff Σ > MAX_16.
+///
+/// x87 (32-bit x86 without SSE2) rounds the 2^52 magic floor at 64 mantissa bits, so it is no
+/// floor there (16,384 of 24,576 quotients wrong): the C's integer loop instead.
+#[cfg(not(all(target_arch = "x86", not(target_feature = "sse2"))))]
 fn lsp_dev_sum(aver: &[i16; M], lsp: &[i16; M], ov: &mut Flag) -> i16 {
     // 12 lanes (whole SSE2 vectors); the pad lanes have aver = lsp = 0, so they add 0
     const L: usize = 12;
@@ -520,6 +529,33 @@ fn lsp_dev_sum(aver: &[i16; M], lsp: &[i16; M], ov: &mut Flag) -> i16 {
     let sum: i32 = r.iter().sum();
     *ov |= (sub_ov != 0) | (sum > MAX_16 as i32);
     sum.min(MAX_16 as i32) as i16
+}
+
+#[cfg(all(target_arch = "x86", not(target_feature = "sse2")))]
+use lsp_dev_sum_int as lsp_dev_sum;
+
+/// `lsp_dev_sum`'s C form (the x87 build's; tested against the C everywhere).
+#[cfg_attr(
+    not(all(target_arch = "x86", not(target_feature = "sse2"))),
+    allow(dead_code)
+)]
+fn lsp_dev_sum_int(aver: &[i16; M], lsp: &[i16; M], ov: &mut Flag) -> i16 {
+    let mut diff = 0i16;
+    for i in 0..M {
+        let t = abs_s(sub(aver[i], lsp[i], ov));
+        let s1 = norm_s(t) - 1;
+        let n = shl(t, s1, ov);
+        let s2 = norm_s(aver[i]);
+        let q = div_s(n, shl(aver[i], s2, ov));
+        let shift = 2 + s1 - s2;
+        let r = if shift >= 0 {
+            shr(q, shift, ov)
+        } else {
+            shl(q, -shift, ov)
+        };
+        diff = add(diff, r, ov);
+    }
+    diff
 }
 
 /// `Cb_gain_average`: returns the mixed codebook gain.

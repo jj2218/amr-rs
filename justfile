@@ -22,7 +22,7 @@ fmt-check:
     cargo fmt --all --check
     for m in fuzz/*/Cargo.toml; do cargo fmt --manifest-path "$m" --check || exit 1; done
 
-lint: opencore vectors msrv
+lint: oracles msrv
     RUSTFLAGS="--cfg oracle" cargo clippy --workspace --all-targets --locked -- -D warnings
     RUSTFLAGS="--cfg oracle --cfg portable" CARGO_TARGET_DIR=target/portable cargo clippy $CODECS --all-targets --locked -- -D warnings
     [ -z "$FEATURED" ] || RUSTFLAGS="--cfg oracle" CARGO_TARGET_DIR=target/nofeat cargo clippy $FEATURED --no-default-features --all-targets --locked -- -D warnings
@@ -43,23 +43,27 @@ msrv:
 # the portable path (--cfg portable: src/simd.rs compiled out); with AMR-NB also its vectors on
 # the SSE2 kernels' array forms (the non-x86 bodies). One line per run, a failing run's whole log.
 # The codec tests against their C oracles (fetched and cached in .cache/), in parallel
-test: opencore vectors
+test: oracles
     @bash scripts/test.sh
 
 # The tests and conformance on aarch64: cross-built, each test binary under qemu-aarch64 (the portable code; correctness only, qemu timing means nothing; C-oracle-only tests skipped; ~15 min)
-test-aarch64: opencore vectors
+test-aarch64: oracles
     @TARGET=aarch64 bash scripts/test.sh
+
+# Fetch every oracle, vector set and test input (SHA-verified, cached in .cache/): what the
+# tests, conformance, benches, fuzzing and mutation runs read
+oracles: opencore vectors
 
 # Download + SHA-verify the 3GPP test vectors (TS 26.074, TS 26.174) and reference C (TS 26.073, TS 26.173) into .cache/3gpp (never committed)
 vectors:
     @bash scripts/vectors.sh
 
 # Codec conformance, one summary line per run: each codec crate present, bit-exact vs its oracle (its conformance tests name the set: AMR the 3GPP vectors and reference C, LC3 liblc3 on the SIG operating points, Vorbis aoTuV's Ogg streams, sample-rate libsamplerate's process, callback and simple APIs; pinned deviations counted, not failed)
-conform: opencore vectors
+conform: oracles
     @bash scripts/conform.sh
 
 # Decoder + encoder speed, Rust vs the legacy C (AMR: opencore -O3; LC3: liblc3 as distributions build it, -O3 -ffast-math, and strict; Vorbis: encoder only, aoTuV-Lancer, strict aoTuV and xiph's libvorbis), pinned to one core; µs/frame per mode (CRATE=<codec>, default the first present; BENCH=dec|enc; BENCH=all: every codec × side, the "all" lines (before/after a sweep); BENCH=stages: encoder and decoder µs/frame per stage, time attribution; BENCH=kern: ns/call per kernel, KERN=<substring> filters; AB=<ref>: ref vs working tree (B=<ref>: vs that ref; 3 reps per run), BENCH_MODE=<mode>: one mode only (each: per-mode table); with kern: min of 3 + ratio)
-bench: opencore vectors
+bench: oracles
     @bash scripts/bench.sh
 
 # Disassemble one function (count, top instructions, listing in target/asm.s), e.g. 'ltpf.*dot16' (an AMR AVX2 copy: 'cor_h_tm.*avx2_copy')
@@ -68,16 +72,16 @@ asm symbol:
     @bash scripts/asm.sh "$1"
 
 # Rank the Rust codec's functions by sampled cycles (perf on the shipped build, inline frames resolved; the default and the portable build; CRATE=<codec>, BENCH=dec|enc|all, BENCH_MODE=<mode>, TOP=<n>)
-perf: opencore vectors
+perf: oracles
     @bash scripts/perf.sh
 
 # Rank the Rust codec's functions by self cost (callgrind, no-inline copy; CRATE=<codec>, BENCH=dec|enc, BENCH_MODE=<mode>: one mode)
-profile: opencore vectors
+profile: oracles
     @bash scripts/profile.sh
 
 # Fuzz (nightly + cargo-fuzz, installed on first use; fuzz/<product>/), each codec vs its C oracle: AMR (nb_*, wb_*) the rfc4867 readers, the decoder and the encoder vs the 3GPP reference C; lc3_decode_vs_c, lc3_encode_vs_c: the LC3 decoder and encoder vs liblc3; lc3_api: any configuration, PCM and bytes, no panic; vorbis_encode_vs_c: the Vorbis encoder vs aoTuV; vorbis_encode_api: any f32 and configuration, no panic, lewton decodes; lsr_vs_c: sample-rate vs strict libsamplerate (process and callback APIs); lsr_api: any call sequence, a panicking callback, no panic
 [positional-arguments]
-fuzz target="all" seconds="60": vectors
+fuzz target="all" seconds="60": oracles
     @bash scripts/fuzz.sh "$1" "$2"
 
 # Fetch + SHA-verify opencore-amr 0.1.6 and vo-amrwbenc 0.1.3 into .cache/opencore (C oracles + bench baselines)
@@ -89,3 +93,4 @@ gen-tables: opencore
     @python3 -I scripts/gen_tables.py nb .cache/opencore/opencore-amr-0.1.6/opencore/codecs_v2/audio/gsm_amr/amr_nb crates/amr-nb/src/tables.rs
     @python3 -I scripts/gen_tables.py wb .cache/opencore/opencore-amr-0.1.6/opencore/codecs_v2/audio/gsm_amr/amr_wb crates/amr-wb/src/tables.rs
     @python3 -I scripts/gen_tables.py wbenc .cache/opencore/vo-amrwbenc-0.1.3/amrwbenc crates/amr-wb/src/enc_tables.rs crates/amr-wb/src/tables.rs
+    @rustfmt --edition 2024 crates/amr-nb/src/tables.rs crates/amr-wb/src/tables.rs crates/amr-wb/src/enc_tables.rs

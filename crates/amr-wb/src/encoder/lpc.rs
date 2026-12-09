@@ -601,28 +601,10 @@ mod vs_ref {
     use crate::encoder::filters::vs_ref::signal;
     use crate::testutil::{Rng, with_ref};
 
-    unsafe extern "C" {
-        fn refwb_Autocorr(x: *mut i16, m: i16, r_h: *mut i16, r_l: *mut i16);
-        fn refwb_Lag_window(r_h: *mut i16, r_l: *mut i16);
-        fn refwb_Levinson(rh: *mut i16, rl: *mut i16, a: *mut i16, rc: *mut i16, mem: *mut i16);
-        fn refwb_Az_isp(a: *mut i16, isp: *mut i16, old_isp: *mut i16);
-        fn refwb_Isp_isf(isp: *mut i16, isf: *mut i16, m: i16);
-        fn refwb_Qpisf_2s_46b(
-            isf1: *mut i16,
-            isf_q: *mut i16,
-            past: *mut i16,
-            ind: *mut i16,
-            nb: i16,
-        );
-        fn refwb_Qpisf_2s_36b(
-            isf1: *mut i16,
-            isf_q: *mut i16,
-            past: *mut i16,
-            ind: *mut i16,
-            nb: i16,
-        );
-        fn refwb_Qisf_ns(isf1: *mut i16, isf_q: *mut i16, ind: *mut i16);
-    }
+    use ref26173_sys::{
+        refwb_Autocorr, refwb_Az_isp, refwb_Isp_isf, refwb_Lag_window, refwb_Levinson,
+        refwb_Qisf_ns, refwb_Qpisf_2s_36b, refwb_Qpisf_2s_46b,
+    };
 
     /// The ISF quantisers on arbitrary vectors (any i16, a past prediction too): the
     /// distance chains saturate (the lanes' bound fails) and every tie rule shows.
@@ -773,10 +755,7 @@ mod vs_ref_direct {
     use crate::encoder::filters::vs_ref::lpc;
     use crate::testutil::{Rng, with_ref};
 
-    unsafe extern "C" {
-        fn refwb_Levinson(rh: *mut i16, rl: *mut i16, a: *mut i16, rc: *mut i16, mem: *mut i16);
-        fn refwb_Az_isp(a: *mut i16, isp: *mut i16, old_isp: *mut i16);
-    }
+    use ref26173_sys::{refwb_Az_isp, refwb_Levinson};
 
     /// Arbitrary autocorrelations (often not positive definite: Levinson's unstable-filter
     /// fallback) and arbitrary A(z) (fewer than 15 ISPs found: Az_isp's fallback).

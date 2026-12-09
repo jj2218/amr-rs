@@ -86,13 +86,7 @@ mod vs_ref {
     use super::*;
     use crate::testutil::{Rng, with_ref};
 
-    unsafe extern "C" {
-        fn refwb_shr(a: i16, b: i16) -> i16;
-        fn refwb_Div_32(n: i32, hi: i16, lo: i16) -> i32;
-        fn refwb_Log2(x: i32, e: *mut i16, f: *mut i16);
-        fn refwb_div_s(a: i16, b: i16) -> i16;
-        fn refwb_Mpy_32_16(hi: i16, lo: i16, n: i16) -> i32;
-    }
+    use ref26173_sys::{refwb_Div_32, refwb_Log2, refwb_Mpy_32_16, refwb_div_s, refwb_shr};
 
     #[test]
     fn operators_match_reference() {

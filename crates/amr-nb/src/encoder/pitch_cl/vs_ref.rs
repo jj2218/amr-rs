@@ -39,26 +39,10 @@ fn g_pitch_matches_c() {
     }
 }
 
-unsafe extern "C" {
-    fn ref_Convolve(x: *mut i16, h: *mut i16, y: *mut i16, l: i16);
-    fn ref_Pitch_fr(
-        st: *mut i16,
-        mode: i32,
-        t_op: *mut i16,
-        exc: *mut i16,
-        xn: *mut i16,
-        h: *mut i16,
-        l_subfr: i16,
-        i_subfr: i16,
-        frac: *mut i16,
-        resu3: *mut i16,
-        idx: *mut i16,
-    ) -> i16;
-    fn ref_G_pitch(mode: i32, xn: *mut i16, y1: *mut i16, g: *mut i16, l: i16) -> i16;
-}
+use ref26073_sys::{ref_Convolve, ref_G_pitch, ref_Pitch_fr};
 
 unsafe fn c_convolve(x: *mut i16, h: *mut i16, y: *mut i16, l: i16) {
-    unsafe { call(std::ptr::null_mut(), || ref_Convolve(x, h, y, l)) }
+    unsafe { with_ref(std::ptr::null_mut(), || ref_Convolve(x, h, y, l)) }
 }
 
 unsafe fn c_pitch_fr(
@@ -76,7 +60,7 @@ unsafe fn c_pitch_fr(
     o: *mut CFlag,
 ) -> i16 {
     unsafe {
-        call(o, || {
+        with_ref(o, || {
             ref_Pitch_fr(
                 st, mode, t_op, exc, xn, h, l_subfr, i_subfr, frac, resu3, idx,
             )
@@ -92,7 +76,7 @@ unsafe fn c_g_pitch(
     l: i16,
     o: *mut CFlag,
 ) -> i16 {
-    unsafe { call(o, || ref_G_pitch(mode, xn, y1, g, l)) }
+    unsafe { with_ref(o, || ref_G_pitch(mode, xn, y1, g, l)) }
 }
 
 /// `Pitch_fr` inputs: excitation history (`exc[EXC]` is the subframe start).

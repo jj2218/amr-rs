@@ -61,16 +61,13 @@ mod vs_ref {
 
     // The TS 26.073 reference, in the shape of the opencore functions these tests were
     // written against (`ov`/`o`: its overflow flag; table arguments unused).
-    unsafe extern "C" {
-        fn ref_preemphasis(st: *mut CState, sig: *mut i16, g: i16, l: i16) -> i32;
-        fn ref_preemphasis_reset(st: *mut CState) -> i32;
-    }
+    use ref26073_sys::{ref_preemphasis, ref_preemphasis_reset};
     unsafe fn c_preemphasis(st: *mut CState, sig: *mut i16, g: i16, l: i16, ov: *mut i32) {
-        crate::testutil::with_ref(ov, || unsafe { ref_preemphasis(st, sig, g, l) });
+        unsafe { ref26073_sys::with_ref(ov, || ref_preemphasis(st.cast(), sig, g, l)) };
     }
     unsafe fn preemphasis_reset(st: *mut CState) -> i16 {
-        crate::testutil::with_ref(std::ptr::null_mut(), || unsafe {
-            ref_preemphasis_reset(st)
+        (unsafe {
+            ref26073_sys::with_ref(std::ptr::null_mut(), || ref_preemphasis_reset(st.cast()))
         }) as i16
     }
 

@@ -270,7 +270,7 @@ fn report(
         k => format!("; {k} pinned opencore defects"),
     };
     eprintln!(
-        "{label}: {}/{} cases bit-exact ({frames} frames; {by_law}{known})",
+        "conform: {label}: {}/{} cases bit-exact ({frames} frames; {by_law}{known})",
         exact.iter().filter(|&&e| e).count(),
         exact.len()
     );
@@ -593,7 +593,7 @@ pub fn run_all_sync(
         ""
     };
     eprintln!(
-        "{label} frame sync: {exact}/{} cases bit-exact{pinned} ({} frames)",
+        "conform: {label} frame sync: {exact}/{} cases bit-exact{pinned} ({} frames)",
         cases.len(),
         cases.len(),
     );

@@ -178,18 +178,10 @@ mod vs_ref {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct CState(i16);
 
-    unsafe extern "C" {
-        // agc, agc2, agc_reset against the TS 26.073 reference (values and state: its flag is
-        // global); the energy helpers (static there) against opencore.
-        #[link_name = "ref_agc"]
-        fn c_agc(st: *mut CState, i: *mut i16, o: *mut i16, fac: i16, l: i16) -> i32;
-        #[link_name = "ref_agc2"]
-        fn c_agc2(i: *mut i16, o: *mut i16, l: i16);
-        #[link_name = "ref_agc_reset"]
-        fn agc_reset(st: *mut CState) -> i16;
-        fn energy_old_Wrapper(i: *mut i16, l: i16, ov: *mut i32) -> i32;
-        fn energy_new_Wrapper(i: *mut i16, l: i16, ov: *mut i32) -> i32;
-    }
+    // agc, agc2, agc_reset against the TS 26.073 reference (values and state: its flag is
+    // global); the energy helpers (static there) against opencore.
+    use opencore_sys::{energy_new_Wrapper, energy_old_Wrapper};
+    use ref26073_sys::{ref_agc as c_agc, ref_agc_reset as agc_reset, ref_agc2 as c_agc2};
 
     /// Signal pairs: random, all-zero (the `s == 0` branches) and full-scale (energy saturation).
     fn sig(g: &mut Rng, buf: &mut [i16]) {
@@ -236,7 +228,7 @@ mod vs_ref {
             let mut cst = CState(st.past_gain);
             if seq % 2 == 0 {
                 st.reset();
-                assert_eq!(unsafe { agc_reset(&mut cst) }, 0);
+                assert_eq!(unsafe { agc_reset((&raw mut cst).cast()) }, 0);
                 assert_eq!(st.past_gain, cst.0);
             }
             for call in 0..1000 {
@@ -250,7 +242,15 @@ mod vs_ref {
                 agc(&mut st, &i, &mut o, fac, l, &mut ov);
                 {
                     let _l = ref26073_sys::lock();
-                    unsafe { c_agc(&mut cst, ci.as_mut_ptr(), co.as_mut_ptr(), fac, l as i16) };
+                    unsafe {
+                        c_agc(
+                            (&raw mut cst).cast(),
+                            ci.as_mut_ptr(),
+                            co.as_mut_ptr(),
+                            fac,
+                            l as i16,
+                        )
+                    };
                 }
                 assert_eq!((o, st.past_gain), (co, cst.0), "seq {seq} call {call}");
                 assert_eq!(i, ci);

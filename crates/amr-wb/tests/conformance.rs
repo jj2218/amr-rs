@@ -72,7 +72,7 @@ fn run(label: &str, decode: impl Fn(&Case) -> Vec<i16>) -> Vec<String> {
         }
     }
     println!(
-        "{label}: {}/{} TS 26.174 decoder vectors bit-exact",
+        "conform: {label}: {}/{} TS 26.174 decoder vectors bit-exact",
         cases.len() - failing.len(),
         cases.len()
     );

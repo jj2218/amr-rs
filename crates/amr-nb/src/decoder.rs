@@ -897,22 +897,9 @@ impl Decoder {
 mod homing {
     use super::*;
     use opencore_sys as _;
-    use std::ffi::c_void;
     use std::ptr::null_mut;
 
-    unsafe extern "C" {
-        fn AMREncodeInit(enc: *mut *mut c_void, sid: *mut *mut c_void, dtx: i32) -> i16;
-        fn AMREncodeExit(enc: *mut *mut c_void, sid: *mut *mut c_void);
-        fn AMREncode(
-            enc: *mut c_void,
-            sid: *mut c_void,
-            mode: i32,
-            input: *mut i16,
-            out: *mut u8,
-            frame_type: *mut i32,
-            format: i16,
-        ) -> i16;
-    }
+    use opencore_sys::{AMREncode, AMREncodeExit, AMREncodeInit};
 
     /// DHF parameters from opencore's encoder (ETS output format = 2).
     fn dhf_from_encoder(mode: CodecMode) -> Vec<i16> {
@@ -974,20 +961,11 @@ mod homing {
 mod vs_ref {
     use super::*;
     use crate::testutil::Rng;
-    use std::ffi::c_void;
     use std::ptr::null_mut;
 
-    unsafe extern "C" {
-        fn ref_Speech_Decode_Frame_init(st: *mut *mut c_void, id: *const u8) -> i32;
-        fn ref_Speech_Decode_Frame_exit(st: *mut *mut c_void);
-        fn ref_Speech_Decode_Frame(
-            st: *mut c_void,
-            mode: i32,
-            serial: *mut i16,
-            frame_type: i32,
-            synth: *mut i16,
-        ) -> i32;
-    }
+    use ref26073_sys::{
+        ref_Speech_Decode_Frame, ref_Speech_Decode_Frame_exit, ref_Speech_Decode_Frame_init,
+    };
 
     fn run(seed: u64, frames: usize) {
         use RxFrameType::*;

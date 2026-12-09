@@ -5,30 +5,10 @@ use crate::testutil::{N, Rng};
 use opencore_sys as _;
 use ref26073_sys::lock;
 
-unsafe extern "C" {
-    fn ref_gc_pred_reset(st: *mut CGcPred) -> i16;
-    fn ref_gc_pred(
-        st: *mut CGcPred,
-        mode: i32,
-        code: *mut i16,
-        exp_gcode0: *mut i16,
-        frac_gcode0: *mut i16,
-        exp_en: *mut i16,
-        frac_en: *mut i16,
-    );
-    fn ref_gc_pred_update(st: *mut CGcPred, qua_ener_mr122: i16, qua_ener: i16);
-    fn ref_gc_pred_average_limited(st: *mut CGcPred, a: *mut i16, b: *mut i16);
-    fn ref_d_gain_code(st: *mut CGcPred, mode: i32, index: i16, code: *mut i16, g: *mut i16);
-    fn ref_Dec_gain(
-        st: *mut CGcPred,
-        mode: i32,
-        index: i16,
-        code: *mut i16,
-        even_subfr: i16,
-        gain_pit: *mut i16,
-        gain_cod: *mut i16,
-    );
-}
+use ref26073_sys::{
+    ref_Dec_gain, ref_d_gain_code, ref_gc_pred, ref_gc_pred_average_limited, ref_gc_pred_reset,
+    ref_gc_pred_update,
+};
 
 #[repr(C)]
 #[derive(Default)]
@@ -74,82 +54,26 @@ const TBL_QUA_GAIN_PITCH: usize = 18;
 // The TS 26.073 reference, in the shape of the opencore functions these tests were written
 // against (`ov`/`o`: its overflow flag, sticky; tables unused). opencore only for its table
 // set and the gc_pred/Dec_gain state helpers above.
-unsafe extern "C" {
-    #[link_name = "get_const_tbls"]
-    fn c_get_const_tbls(t: *mut std::ffi::c_void); // opaque: lpc.rs declares it too
-    #[link_name = "div_s"]
-    fn oc_div_s(a: i16, b: i16) -> i16;
-    #[link_name = "Cb_gain_average"]
-    fn oc_cb_gain_average(
-        st: *mut CCbAver,
-        mode: i32,
-        gain_code: i16,
-        lsp: *mut i16,
-        lsp_aver: *mut i16,
-        bfi: i16,
-        prev_bf: i16,
-        pdfi: i16,
-        prev_pdf: i16,
-        in_bg_noise: i16,
-        voiced_hangover: i16,
-        ov: *mut i32,
-    ) -> i16;
-    fn ref_gmed_n(ind: *mut i16, n: i16) -> i16;
-    fn ref_d_gain_pitch(mode: i32, index: i16) -> i16;
-    fn ref_ec_gain_code_reset(st: *mut CEcCode) -> i32;
-    fn ref_ec_gain_code(st: *mut CEcCode, pred: *mut CGcPred, state: i16, gain: *mut i16);
-    fn ref_ec_gain_code_update(st: *mut CEcCode, bfi: i16, prev_bf: i16, g: *mut i16);
-    fn ref_ec_gain_pitch_reset(st: *mut CEcPitch) -> i32;
-    fn ref_ec_gain_pitch(st: *mut CEcPitch, state: i16, g: *mut i16);
-    fn ref_ec_gain_pitch_update(st: *mut CEcPitch, bfi: i16, prev_bf: i16, g: *mut i16);
-    fn ref_Cb_gain_average_reset(st: *mut CCbAver) -> i16;
-    fn ref_Cb_gain_average(
-        st: *mut CCbAver,
-        mode: i32,
-        gain_code: i16,
-        lsp: *mut i16,
-        lsp_aver: *mut i16,
-        bfi: i16,
-        prev_bf: i16,
-        pdfi: i16,
-        prev_pdf: i16,
-        in_bg_noise: i16,
-        voiced_hangover: i16,
-    ) -> i16;
-    fn ref_sub(a: i16, b: i16) -> i16;
-    fn ref_add(a: i16, b: i16) -> i16;
-    fn ref_shr(a: i16, b: i16) -> i16;
-    fn ref_shl(a: i16, b: i16) -> i16;
-    fn ref_norm_s(a: i16) -> i16;
-    fn ref_div_s(a: i16, b: i16) -> i16;
-    fn ref_abs_s(a: i16) -> i16;
-    fn ref_Ex_ctrl(
-        exc: *mut i16,
-        exc_energy: i16,
-        hist: *mut i16,
-        voiced_hangover: i16,
-        prev_bfi: i16,
-        careful: i16,
-    ) -> i16;
-    fn ref_Bgn_scd_reset(st: *mut CBgnScd) -> i16;
-    fn ref_Bgn_scd(
-        st: *mut CBgnScd,
-        ltp_gain_hist: *mut i16,
-        speech: *mut i16,
-        voiced_hangover: *mut i16,
-    ) -> i16;
-}
+use opencore_sys::{
+    Cb_gain_average as oc_cb_gain_average, div_s as oc_div_s, get_const_tbls as c_get_const_tbls,
+};
+use ref26073_sys::{
+    ref_Bgn_scd, ref_Bgn_scd_reset, ref_Cb_gain_average, ref_Cb_gain_average_reset, ref_Ex_ctrl,
+    ref_abs_s, ref_add, ref_d_gain_pitch, ref_div_s, ref_ec_gain_code, ref_ec_gain_code_reset,
+    ref_ec_gain_code_update, ref_ec_gain_pitch, ref_ec_gain_pitch_reset, ref_ec_gain_pitch_update,
+    ref_gmed_n, ref_norm_s, ref_shl, ref_shr, ref_sub,
+};
 
-use crate::testutil::with_ref;
+use ref26073_sys::with_ref;
 const NO: *mut i32 = std::ptr::null_mut();
 unsafe fn c_gmed_n(ind: *mut i16, n: i16) -> i16 {
-    with_ref(NO, || unsafe { ref_gmed_n(ind, n) })
+    unsafe { with_ref(NO, || ref_gmed_n(ind, n)) }
 }
 unsafe fn c_d_gain_pitch(mode: i32, index: i16, _tbl: *const i16) -> i16 {
-    with_ref(NO, || unsafe { ref_d_gain_pitch(mode, index) })
+    unsafe { with_ref(NO, || ref_d_gain_pitch(mode, index)) }
 }
 unsafe fn c_ec_gain_code_reset(st: *mut CEcCode) -> i16 {
-    with_ref(NO, || unsafe { ref_ec_gain_code_reset(st) }) as i16
+    (unsafe { with_ref(NO, || ref_ec_gain_code_reset(st.cast())) }) as i16
 }
 unsafe fn c_ec_gain_code(
     st: *mut CEcCode,
@@ -158,7 +82,7 @@ unsafe fn c_ec_gain_code(
     g: *mut i16,
     o: *mut i32,
 ) {
-    with_ref(o, || unsafe { ref_ec_gain_code(st, pred, state, g) })
+    unsafe { with_ref(o, || ref_ec_gain_code(st.cast(), pred.cast(), state, g)) }
 }
 unsafe fn c_ec_gain_code_update(
     st: *mut CEcCode,
@@ -167,15 +91,13 @@ unsafe fn c_ec_gain_code_update(
     g: *mut i16,
     o: *mut i32,
 ) {
-    with_ref(o, || unsafe {
-        ref_ec_gain_code_update(st, bfi, prev_bf, g)
-    })
+    unsafe { with_ref(o, || ref_ec_gain_code_update(st.cast(), bfi, prev_bf, g)) }
 }
 unsafe fn c_ec_gain_pitch_reset(st: *mut CEcPitch) -> i16 {
-    with_ref(NO, || unsafe { ref_ec_gain_pitch_reset(st) }) as i16
+    (unsafe { with_ref(NO, || ref_ec_gain_pitch_reset(st.cast())) }) as i16
 }
 unsafe fn c_ec_gain_pitch(st: *mut CEcPitch, state: i16, g: *mut i16, o: *mut i32) {
-    with_ref(o, || unsafe { ref_ec_gain_pitch(st, state, g) })
+    unsafe { with_ref(o, || ref_ec_gain_pitch(st.cast(), state, g)) }
 }
 unsafe fn c_ec_gain_pitch_update(
     st: *mut CEcPitch,
@@ -184,12 +106,10 @@ unsafe fn c_ec_gain_pitch_update(
     g: *mut i16,
     o: *mut i32,
 ) {
-    with_ref(o, || unsafe {
-        ref_ec_gain_pitch_update(st, bfi, prev_bf, g)
-    })
+    unsafe { with_ref(o, || ref_ec_gain_pitch_update(st.cast(), bfi, prev_bf, g)) }
 }
 unsafe fn c_cb_gain_average_reset(st: *mut CCbAver) -> i16 {
-    with_ref(NO, || unsafe { ref_Cb_gain_average_reset(st) })
+    unsafe { with_ref(NO, || ref_Cb_gain_average_reset(st.cast())) }
 }
 #[allow(clippy::too_many_arguments)]
 unsafe fn c_cb_gain_average(
@@ -212,7 +132,7 @@ unsafe fn c_cb_gain_average(
     if aver.iter().any(|&a| a <= 0) {
         return unsafe {
             oc_cb_gain_average(
-                st,
+                st.cast(),
                 mode,
                 gain_code,
                 lsp,
@@ -227,48 +147,50 @@ unsafe fn c_cb_gain_average(
             )
         };
     }
-    with_ref(o, || unsafe {
-        ref_Cb_gain_average(
-            st,
-            mode,
-            gain_code,
-            lsp,
-            lsp_aver,
-            bfi,
-            prev_bf,
-            pdfi,
-            prev_pdf,
-            in_bg_noise,
-            voiced_hangover,
-        )
-    })
+    unsafe {
+        with_ref(o, || {
+            ref_Cb_gain_average(
+                st.cast(),
+                mode,
+                gain_code,
+                lsp,
+                lsp_aver,
+                bfi,
+                prev_bf,
+                pdfi,
+                prev_pdf,
+                in_bg_noise,
+                voiced_hangover,
+            )
+        })
+    }
 }
 unsafe fn c_sub(a: i16, b: i16, o: *mut i32) -> i16 {
-    with_ref(o, || unsafe { ref_sub(a, b) })
+    unsafe { with_ref(o, || ref_sub(a, b)) }
 }
 unsafe fn add_16(a: i16, b: i16, o: *mut i32) -> i16 {
-    with_ref(o, || unsafe { ref_add(a, b) })
+    unsafe { with_ref(o, || ref_add(a, b)) }
 }
 unsafe fn c_shr(a: i16, b: i16, o: *mut i32) -> i16 {
-    with_ref(o, || unsafe { ref_shr(a, b) })
+    unsafe { with_ref(o, || ref_shr(a, b)) }
 }
 unsafe fn c_norm_s(a: i16) -> i16 {
-    with_ref(NO, || unsafe { ref_norm_s(a) })
+    unsafe { with_ref(NO, || ref_norm_s(a)) }
 }
 /// `div_s` in its contract (0 <= a <= b, b > 0) on the reference; outside it (the reference
 /// aborts, the spec defines nothing) on opencore, whose result the port keeps.
 unsafe fn c_div_s(a: i16, b: i16) -> i16 {
     if 0 <= a && a <= b && b > 0 {
-        with_ref(NO, || unsafe { ref_div_s(a, b) })
+        unsafe { with_ref(NO, || ref_div_s(a, b)) }
     } else {
         unsafe { oc_div_s(a, b) }
     }
 }
 unsafe fn shim_shl(a: i16, b: i16, o: *mut i32) -> i16 {
-    with_ref(o, || unsafe { ref_shl(a, b) })
+    unsafe { with_ref(o, || ref_shl(a, b)) }
 }
 unsafe fn shim_abs_s(a: i16) -> i16 {
-    with_ref(NO, || unsafe { ref_abs_s(a) })
+    unsafe { with_ref(NO, || ref_abs_s(a)) }
 }
 unsafe fn c_ex_ctrl(
     exc: *mut i16,
@@ -279,12 +201,14 @@ unsafe fn c_ex_ctrl(
     careful: i16,
     o: *mut i32,
 ) -> i16 {
-    with_ref(o, || unsafe {
-        ref_Ex_ctrl(exc, exc_energy, hist, voiced_hangover, prev_bfi, careful)
-    })
+    unsafe {
+        with_ref(o, || {
+            ref_Ex_ctrl(exc, exc_energy, hist, voiced_hangover, prev_bfi, careful)
+        })
+    }
 }
 unsafe fn c_bgn_scd_reset(st: *mut CBgnScd) -> i16 {
-    with_ref(NO, || unsafe { ref_Bgn_scd_reset(st) })
+    unsafe { with_ref(NO, || ref_Bgn_scd_reset(st.cast())) }
 }
 unsafe fn c_bgn_scd(
     st: *mut CBgnScd,
@@ -293,9 +217,11 @@ unsafe fn c_bgn_scd(
     voiced_hangover: *mut i16,
     o: *mut i32,
 ) -> i16 {
-    with_ref(o, || unsafe {
-        ref_Bgn_scd(st, ltp_gain_hist, speech, voiced_hangover)
-    })
+    unsafe {
+        with_ref(o, || {
+            ref_Bgn_scd(st.cast(), ltp_gain_hist, speech, voiced_hangover)
+        })
+    }
 }
 
 fn c_tbls() -> CTbls {
@@ -370,12 +296,12 @@ fn gc_pred_vs_ref() {
     let mut g = Rng::new(2);
     let mut r = GcPredState::default();
     let mut c = CGcPred::default();
-    unsafe { ref_gc_pred_reset(&mut c) };
+    unsafe { ref_gc_pred_reset((&raw mut c).cast()) };
     chk_pred(&r, &c, "reset");
     for k in 0..N {
         if k % 3000 == 0 {
             r.reset();
-            unsafe { ref_gc_pred_reset(&mut c) };
+            unsafe { ref_gc_pred_reset((&raw mut c).cast()) };
         }
         let mode = CodecMode::ALL[(g.u64() % 8) as usize];
         let mut code = code_vec(&mut g);
@@ -384,7 +310,7 @@ fn gc_pred_vs_ref() {
         let (mut e, mut f, mut ee, mut fe) = (0, 0, 0, 0);
         unsafe {
             ref_gc_pred(
-                &mut c,
+                (&raw mut c).cast(),
                 mode as i32,
                 code.as_mut_ptr(),
                 &mut e,
@@ -401,12 +327,12 @@ fn gc_pred_vs_ref() {
 
         let (ra, rb) = gc_pred_average_limited(&r, &mut ro);
         let (mut ca, mut cb) = (0, 0);
-        unsafe { ref_gc_pred_average_limited(&mut c, &mut ca, &mut cb) };
+        unsafe { ref_gc_pred_average_limited((&raw mut c).cast(), &mut ca, &mut cb) };
         assert_eq!((ra, rb), (ca, cb), "average_limited: {ctx}");
 
         let (q1, q2) = qua_pair(&mut g);
         gc_pred_update(&mut r, q1, q2);
-        unsafe { ref_gc_pred_update(&mut c, q1, q2) };
+        unsafe { ref_gc_pred_update((&raw mut c).cast(), q1, q2) };
         chk_pred(&r, &c, &ctx);
     }
 }
@@ -432,11 +358,11 @@ fn d_gain_code_vs_ref() {
     let mut g = Rng::new(3);
     let mut r = GcPredState::default();
     let mut c = CGcPred::default();
-    unsafe { ref_gc_pred_reset(&mut c) };
+    unsafe { ref_gc_pred_reset((&raw mut c).cast()) };
     for k in 0..N {
         if k % 2500 == 0 {
             r.reset();
-            unsafe { ref_gc_pred_reset(&mut c) };
+            unsafe { ref_gc_pred_reset((&raw mut c).cast()) };
         }
         // Decoder uses MR795/MR122; cover all speech modes (index is masked with 31 in C).
         let mode = if g.u64() & 1 == 0 {
@@ -450,7 +376,15 @@ fn d_gain_code_vs_ref() {
         let mut ro = false;
         let rg = d_gain_code(&mut r, mode, index, &code, &mut ro);
         let mut cg = 0;
-        unsafe { ref_d_gain_code(&mut c, mode as i32, index, code.as_mut_ptr(), &mut cg) };
+        unsafe {
+            ref_d_gain_code(
+                (&raw mut c).cast(),
+                mode as i32,
+                index,
+                code.as_mut_ptr(),
+                &mut cg,
+            )
+        };
         let ctx = format!("call {k} mode {mode:?} index {index}");
         assert_eq!(rg, cg, "d_gain_code: {ctx}");
         chk_pred(&r, &c, &ctx);
@@ -458,7 +392,7 @@ fn d_gain_code_vs_ref() {
         if g.u64().is_multiple_of(20) {
             let (q1, q2) = qua_pair(&mut g);
             gc_pred_update(&mut r, q1, q2);
-            unsafe { ref_gc_pred_update(&mut c, q1, q2) };
+            unsafe { ref_gc_pred_update((&raw mut c).cast(), q1, q2) };
         }
     }
 }
@@ -469,13 +403,13 @@ fn dec_gain_vs_ref() {
     let mut g = Rng::new(4);
     let mut r = GcPredState::default();
     let mut c = CGcPred::default();
-    unsafe { ref_gc_pred_reset(&mut c) };
+    unsafe { ref_gc_pred_reset((&raw mut c).cast()) };
     // Dec_gain passes NULL exp_en/frac_en to gc_pred: MR795 (and MR122) are not valid here.
     let modes = [MR475, MR515, MR59, MR67, MR74, MR102];
     for k in 0..N {
         if k % 2000 == 0 {
             r.reset();
-            unsafe { ref_gc_pred_reset(&mut c) };
+            unsafe { ref_gc_pred_reset((&raw mut c).cast()) };
         }
         let mode = modes[(g.u64() % 6) as usize];
         let max_index = match mode {
@@ -491,7 +425,7 @@ fn dec_gain_vs_ref() {
         let (mut cp, mut cc) = (0, 0);
         unsafe {
             ref_Dec_gain(
-                &mut c,
+                (&raw mut c).cast(),
                 mode as i32,
                 index,
                 code.as_mut_ptr(),
@@ -524,7 +458,7 @@ fn ec_gains_vs_ref() {
             unsafe {
                 c_ec_gain_pitch_reset(&mut cp);
                 c_ec_gain_code_reset(&mut cc);
-                ref_gc_pred_reset(&mut cpred);
+                ref_gc_pred_reset((&raw mut cpred).cast());
             }
         }
         // Bad frames come in bursts.
@@ -559,7 +493,7 @@ fn ec_gains_vs_ref() {
             };
             let (q1, q2) = qua_pair(&mut g);
             gc_pred_update(&mut rpred, q1, q2);
-            unsafe { ref_gc_pred_update(&mut cpred, q1, q2) };
+            unsafe { ref_gc_pred_update((&raw mut cpred).cast(), q1, q2) };
         }
         let (mut c_gp, mut c_gc) = (gp, gc);
         ec_gain_pitch_update(&mut rp, bfi, prev_bf, &mut gp, &mut ro);
@@ -623,7 +557,7 @@ fn lsp_dev_sum_c(aver: &[i16; 10], lsp: &[i16; 10], cls: &mut [u32; 7]) -> (i16,
     (diff, o != 0)
 }
 
-/// `lsp_dev_sum` (lanes) vs the C's loop. Each coefficient: aver mostly positive (all
+/// `lsp_dev_sum` (lanes) and `lsp_dev_sum_int` (x87) vs the C's loop (the flag: int vs lanes). Each coefficient: aver mostly positive (all
 /// magnitudes, powers of two ± 1), lsp at distances that cross every `norm_s` boundary, some
 /// full-range (sub saturates); some calls with one live lane (a saturated `shl` term alone).
 /// Every class is counted.
@@ -671,8 +605,14 @@ fn lsp_dev_sum_vs_ref() {
         lone_sat += (lone && cls[4] > n7) as u32;
         let mut ro = false;
         let rd = lsp_dev_sum(&aver, &lsp, &mut ro);
-        let _ = (ro, co); // the reference's flag is global: values only
+        let _ = co; // the reference's flag is global: values only
         assert_eq!(rd, cd, "case {case}: aver {aver:?} lsp {lsp:?}");
+        let mut io = false;
+        assert_eq!(
+            (lsp_dev_sum_int(&aver, &lsp, &mut io), io),
+            (cd, ro),
+            "x87 form, case {case}"
+        );
     }
     assert!(
         cls.iter().all(|&n| n > 1000) && lone_sat > 1000,

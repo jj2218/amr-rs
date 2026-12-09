@@ -929,117 +929,28 @@ pub(crate) static AMR_WB_COMPRESSED: [i16; 10] = [132, 177, 253, 285, 317, 365, 
 #[cfg(all(test, oracle))]
 #[allow(unsafe_code)]
 mod vs_c {
-    use opencore_sys as _; // links the C oracle
-    unsafe extern "C" {
-        #[link_name = "fir_6k_7k"]
-        static C_FIR_6K_7K: [i16; 30];
-        #[link_name = "pdown_unusable"]
-        static C_PDOWN_UNUSABLE: [i16; 7];
-        #[link_name = "cdown_unusable"]
-        static C_CDOWN_UNUSABLE: [i16; 7];
-        #[link_name = "pdown_usable"]
-        static C_PDOWN_USABLE: [i16; 7];
-        #[link_name = "cdown_usable"]
-        static C_CDOWN_USABLE: [i16; 7];
-        #[link_name = "pred"]
-        static C_PRED: [i16; 4];
-        #[link_name = "dfh_M7k"]
-        static C_DFH_M7K: [i16; 9];
-        #[link_name = "dfh_M9k"]
-        static C_DFH_M9K: [i16; 12];
-        #[link_name = "dfh_M12k"]
-        static C_DFH_M12K: [i16; 17];
-        #[link_name = "dfh_M14k"]
-        static C_DFH_M14K: [i16; 19];
-        #[link_name = "dfh_M16k"]
-        static C_DFH_M16K: [i16; 22];
-        #[link_name = "dfh_M18k"]
-        static C_DFH_M18K: [i16; 25];
-        #[link_name = "dfh_M20k"]
-        static C_DFH_M20K: [i16; 27];
-        #[link_name = "dfh_M23k"]
-        static C_DFH_M23K: [i16; 31];
-        #[link_name = "dfh_M24k"]
-        static C_DFH_M24K: [i16; 32];
-        #[link_name = "fir_7k"]
-        static C_FIR_7K: [i16; 31];
-        #[link_name = "toc_byte"]
-        static C_TOC_BYTE: [u8; 16];
-        #[link_name = "unpacked_size"]
-        static C_UNPACKED_SIZE: [i16; 16];
-        #[link_name = "packed_size"]
-        static C_PACKED_SIZE: [i16; 16];
-        #[link_name = "unused_size"]
-        static C_UNUSED_SIZE: [i16; 16];
-        #[link_name = "sort_660"]
-        static C_SORT_660: [i16; 132];
-        #[link_name = "sort_885"]
-        static C_SORT_885: [i16; 177];
-        #[link_name = "sort_1265"]
-        static C_SORT_1265: [i16; 253];
-        #[link_name = "sort_1425"]
-        static C_SORT_1425: [i16; 285];
-        #[link_name = "sort_1585"]
-        static C_SORT_1585: [i16; 317];
-        #[link_name = "sort_1825"]
-        static C_SORT_1825: [i16; 365];
-        #[link_name = "sort_1985"]
-        static C_SORT_1985: [i16; 397];
-        #[link_name = "sort_2305"]
-        static C_SORT_2305: [i16; 461];
-        #[link_name = "sort_2385"]
-        static C_SORT_2385: [i16; 477];
-        #[link_name = "sort_SID"]
-        static C_SORT_SID: [i16; 35];
-        #[link_name = "fir_up"]
-        static C_FIR_UP: [i16; 96];
-        #[link_name = "inter4_2"]
-        static C_INTER4_2: [i16; 128];
-        #[link_name = "table_pow2"]
-        static C_TABLE_POW2: [i16; 33];
-        #[link_name = "Log2_norm_table"]
-        static C_LOG2_NORM_TABLE: [i16; 33];
-        #[link_name = "t_qua_gain6b"]
-        static C_T_QUA_GAIN6B: [i16; 128];
-        #[link_name = "t_qua_gain7b"]
-        static C_T_QUA_GAIN7B: [i16; 256];
-        #[link_name = "mean_isf_noise"]
-        static C_MEAN_ISF_NOISE: [i16; 16];
-        #[link_name = "dico1_isf_noise"]
-        static C_DICO1_ISF_NOISE: [i16; 128];
-        #[link_name = "dico2_isf_noise"]
-        static C_DICO2_ISF_NOISE: [i16; 192];
-        #[link_name = "dico3_isf_noise"]
-        static C_DICO3_ISF_NOISE: [i16; 192];
-        #[link_name = "dico4_isf_noise"]
-        static C_DICO4_ISF_NOISE: [i16; 128];
-        #[link_name = "dico5_isf_noise"]
-        static C_DICO5_ISF_NOISE: [i16; 128];
-        #[link_name = "mean_isf"]
-        static C_MEAN_ISF: [i16; 16];
-        #[link_name = "dico1_isf"]
-        static C_DICO1_ISF: [i16; 2304];
-        #[link_name = "dico2_isf"]
-        static C_DICO2_ISF: [i16; 1792];
-        #[link_name = "dico21_isf"]
-        static C_DICO21_ISF: [i16; 192];
-        #[link_name = "dico22_isf"]
-        static C_DICO22_ISF: [i16; 384];
-        #[link_name = "dico23_isf"]
-        static C_DICO23_ISF: [i16; 384];
-        #[link_name = "dico24_isf"]
-        static C_DICO24_ISF: [i16; 96];
-        #[link_name = "dico25_isf"]
-        static C_DICO25_ISF: [i16; 128];
-        #[link_name = "dico21_isf_36b"]
-        static C_DICO21_ISF_36B: [i16; 640];
-        #[link_name = "dico22_isf_36b"]
-        static C_DICO22_ISF_36B: [i16; 512];
-        #[link_name = "dico23_isf_36b"]
-        static C_DICO23_ISF_36B: [i16; 448];
-        #[link_name = "HP_gain"]
-        static C_HP_GAIN: [i16; 16];
-    }
+    use opencore_sys::{
+        HP_gain as C_HP_GAIN, Log2_norm_table as C_LOG2_NORM_TABLE,
+        cdown_unusable as C_CDOWN_UNUSABLE, cdown_usable as C_CDOWN_USABLE, dfh_M7k as C_DFH_M7K,
+        dfh_M9k as C_DFH_M9K, dfh_M12k as C_DFH_M12K, dfh_M14k as C_DFH_M14K,
+        dfh_M16k as C_DFH_M16K, dfh_M18k as C_DFH_M18K, dfh_M20k as C_DFH_M20K,
+        dfh_M23k as C_DFH_M23K, dfh_M24k as C_DFH_M24K, dico1_isf as C_DICO1_ISF,
+        dico1_isf_noise as C_DICO1_ISF_NOISE, dico2_isf as C_DICO2_ISF,
+        dico2_isf_noise as C_DICO2_ISF_NOISE, dico3_isf_noise as C_DICO3_ISF_NOISE,
+        dico4_isf_noise as C_DICO4_ISF_NOISE, dico5_isf_noise as C_DICO5_ISF_NOISE,
+        dico21_isf as C_DICO21_ISF, dico21_isf_36b as C_DICO21_ISF_36B, dico22_isf as C_DICO22_ISF,
+        dico22_isf_36b as C_DICO22_ISF_36B, dico23_isf as C_DICO23_ISF,
+        dico23_isf_36b as C_DICO23_ISF_36B, dico24_isf as C_DICO24_ISF, dico25_isf as C_DICO25_ISF,
+        fir_6k_7k as C_FIR_6K_7K, fir_7k as C_FIR_7K, fir_up as C_FIR_UP, inter4_2 as C_INTER4_2,
+        mean_isf as C_MEAN_ISF, mean_isf_noise as C_MEAN_ISF_NOISE, packed_size as C_PACKED_SIZE,
+        pdown_unusable as C_PDOWN_UNUSABLE, pdown_usable as C_PDOWN_USABLE, pred as C_PRED,
+        sort_660 as C_SORT_660, sort_885 as C_SORT_885, sort_1265 as C_SORT_1265,
+        sort_1425 as C_SORT_1425, sort_1585 as C_SORT_1585, sort_1825 as C_SORT_1825,
+        sort_1985 as C_SORT_1985, sort_2305 as C_SORT_2305, sort_2385 as C_SORT_2385,
+        sort_SID as C_SORT_SID, t_qua_gain6b as C_T_QUA_GAIN6B, t_qua_gain7b as C_T_QUA_GAIN7B,
+        table_pow2 as C_TABLE_POW2, toc_byte as C_TOC_BYTE, unpacked_size as C_UNPACKED_SIZE,
+        unused_size as C_UNUSED_SIZE,
+    };
 
     #[test]
     fn all_tables_match_c() {

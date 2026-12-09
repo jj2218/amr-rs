@@ -28,15 +28,32 @@ fn cache_dir() -> PathBuf {
     }
 }
 
-/// `tool` of the C compiler's binutils: its cross prefix when cross-compiling (the host's
-/// `objcopy` leaves an aarch64 archive unchanged, without an error), else plain `tool`.
+/// `tool` of the C compiler's binutils: `$OBJCOPY`/`$NM` if set, else the compiler's cross
+/// prefix (the host's `objcopy` leaves an aarch64 archive unchanged, without an error): the
+/// name before `gcc`/`clang`/`cc`, a version suffix dropped (`CC=gcc-12` is plain `objcopy`,
+/// `aarch64-linux-gnu-gcc-12` `aarch64-linux-gnu-objcopy`).
 fn binutil(b: &cc::Build, tool: &str) -> String {
-    let cc = b.get_compiler();
-    let name = cc.path().file_name().unwrap().to_string_lossy();
-    match name.rfind('-') {
-        Some(i) => format!("{}{tool}", &name[..=i]),
-        None => tool.to_string(),
+    let var = tool.to_uppercase();
+    println!("cargo:rerun-if-env-changed={var}");
+    if let Ok(t) = std::env::var(&var) {
+        return t;
     }
+    let cc = b.get_compiler();
+    let name = cc
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let base = base.strip_suffix('-').unwrap_or(base);
+    ["gcc", "clang", "cc"]
+        .iter()
+        .find_map(|c| {
+            base.strip_suffix(c)
+                .filter(|p| p.is_empty() || p.ends_with('-'))
+        })
+        .map_or_else(|| tool.to_string(), |p| format!("{p}{tool}"))
 }
 
 fn run(cmd: &mut Command) -> Vec<u8> {

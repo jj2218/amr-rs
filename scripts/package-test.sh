@@ -2,9 +2,13 @@
 # Each named crate as crates.io serves it: `cargo package`, then `cargo test` inside the unpacked
 # `.crate` (offline; no workspace, no dev-only path crates, no downloads): what a distribution's
 # packager runs. The C-oracle unit tests in src/ are behind `cfg(oracle)` (scripts/test.sh sets it),
-# so they compile out here. Usage: package-test.sh <crate>... One line per crate.
+# so they compile out here. Usage: package-test.sh [<crate>...] (none: every codec). One line
+# per crate.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/lib.sh
+# none named: every codec (amr-rs CI called it bare, a no-op until 2026-12-08)
+[ $# -gt 0 ] || set -- $(codecs)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # The lockfile's crates.io dependencies (dev ones included) into the local cache first: the

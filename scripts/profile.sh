@@ -10,10 +10,7 @@
 # vectorise (syn_filt, norm_corr, cor_h_x, ph_disp were found that way); `just asm` to look.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# the first codec crate present (a product export has a subset)
-# the codec crates present (crates/*/ but the -sys oracles), as test.sh and the justfile's CODECS
-codecs() { for c in crates/*/; do c=${c%/}; c=${c#crates/}; [[ $c == *-sys ]] || echo "$c"; done; }
-first_codec() { codecs | head -1; }
+. scripts/lib.sh
 crate=${CRATE:-$(first_codec)}  # CRATE=<codec>: another one present
 mod=${crate//-/_}
 src=target/profile-src
@@ -25,9 +22,7 @@ find "$src/crates/$crate/src" -name '*.rs' | while read -r f; do
     perl -0pi -e 's/^((?:    )?(?:pub(?:\([a-z]+\))? )?fn )/#[inline(never)]\n$1/mg;
         s/(#\[inline[^\n]*\]\n)#\[inline\(never\)\]\n/$1/g' "$f"
 done
-exe=$(cd "$src" && CARGO_TARGET_DIR="$PWD/target/profile" cargo bench -p "$crate" --bench codec --no-run 2>&1 |
-    sed -n 's/.*Executable .*(\(.*\)).*/\1/p' | tail -1)
-exe=$src/$exe
+exe=$(cd "$src" && CARGO_TARGET_DIR="$PWD/target/profile" bench_exe "$crate")
 [ -x "$exe" ] || { echo "profile: could not build the benchmark" >&2; exit 1; }
 out=target/callgrind.out
 objdump -d --no-show-raw-insn -C "$exe" > target/profile.asm

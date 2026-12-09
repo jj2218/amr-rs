@@ -283,14 +283,9 @@ mod vs_ref {
     use opencore_sys as _;
 
     // Against the TS 26.073 reference (opencore wraps and skips odd/remainder samples).
-    unsafe extern "C" {
-        #[link_name = "ref_Syn_filt"]
-        fn ref_syn_filt(a: *mut i16, x: *mut i16, y: *mut i16, lg: i16, mem: *mut i16, upd: i16);
-        #[link_name = "ref_Residu"]
-        fn ref_residu(a: *mut i16, x: *mut i16, y: *mut i16, lg: i16);
-        #[link_name = "ref_Weight_Ai"]
-        fn ref_weight_ai(a: *mut i16, fac: *const i16, a_exp: *mut i16);
-    }
+    use ref26073_sys::{
+        ref_Residu as ref_residu, ref_Syn_filt as ref_syn_filt, ref_Weight_Ai as ref_weight_ai,
+    };
 
     #[allow(non_snake_case)]
     unsafe fn Weight_Ai(a: *mut i16, fac: *const i16, a_exp: *mut i16) {

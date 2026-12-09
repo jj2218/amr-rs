@@ -277,18 +277,10 @@ mod vs_ref {
     use super::*;
     use crate::testutil::{Rng, with_ref};
 
-    unsafe extern "C" {
-        fn refwb_dtx_enc_init(st: *mut *mut DtxEncState, isf_init: *const i16) -> i16;
-        fn refwb_dtx_enc_exit(st: *mut *mut DtxEncState);
-        fn refwb_dtx_enc(
-            st: *mut DtxEncState,
-            isf: *mut i16,
-            exc2: *mut i16,
-            prms: *mut *mut i16,
-        ) -> i16;
-        fn refwb_dtx_buffer(st: *mut DtxEncState, isf: *mut i16, enr: i32, mode: i16) -> i16;
-        fn refwb_tx_dtx_handler(st: *mut DtxEncState, vad: i16, mode: *mut i16);
-    }
+    use ref26173_sys::{
+        refwb_dtx_buffer, refwb_dtx_enc, refwb_dtx_enc_exit, refwb_dtx_enc_init,
+        refwb_tx_dtx_handler,
+    };
 
     /// ISFs near each other (the median/outlier logic) or spread, energies from silence to
     /// loud, VAD patterns driving the hangover; SID encodings at random points. Whole state,
@@ -303,7 +295,7 @@ mod vs_ref {
             // SAFETY: init allocates the state; sumD[7] is uninitialised in the C (never read
             // before written): aligned here for the state comparison.
             with_ref(|| unsafe {
-                refwb_dtx_enc_init(&mut c, isf_init.as_ptr());
+                refwb_dtx_enc_init((&raw mut c).cast(), isf_init.as_ptr());
                 (*c).sum_d[7] = st.sum_d[7];
             });
             let mut base: [i16; M] = std::array::from_fn(|i| 400 + 800 * i as i16);
@@ -335,11 +327,11 @@ mod vs_ref {
                 }
                 // SAFETY: a live state; 16 ISFs, 256 samples, 35 SID bits.
                 with_ref(|| unsafe {
-                    refwb_tx_dtx_handler(c, vad, &mut mc);
-                    refwb_dtx_buffer(c, isfc.as_mut_ptr(), enr, mode);
+                    refwb_tx_dtx_handler(c.cast(), vad, &mut mc);
+                    refwb_dtx_buffer(c.cast(), isfc.as_mut_ptr(), enr, mode);
                     if sid {
                         let mut p = cbits.as_mut_ptr();
-                        refwb_dtx_enc(c, isfc.as_mut_ptr(), excc.as_mut_ptr(), &mut p);
+                        refwb_dtx_enc(c.cast(), isfc.as_mut_ptr(), excc.as_mut_ptr(), &mut p);
                     }
                     assert_eq!(m, mc, "tx_dtx_handler {seq} {call}");
                     assert_eq!(
@@ -351,7 +343,7 @@ mod vs_ref {
                 });
             }
             // SAFETY: frees the state from init.
-            with_ref(|| unsafe { refwb_dtx_enc_exit(&mut c) });
+            with_ref(|| unsafe { refwb_dtx_enc_exit((&raw mut c).cast()) });
         }
     }
 }

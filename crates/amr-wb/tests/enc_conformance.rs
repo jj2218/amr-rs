@@ -111,7 +111,7 @@ fn run(label: &str, encode: impl Fn(&EncCase) -> Vec<i16> + Sync, threads: usize
     failing.sort();
     let failing: Vec<String> = failing.into_iter().map(|(_, f)| f).collect();
     println!(
-        "{label}: {}/{} TS 26.174 encoder vectors bit-exact",
+        "conform: {label}: {}/{} TS 26.174 encoder vectors bit-exact",
         cases.len() - failing.len(),
         cases.len()
     );
@@ -148,7 +148,7 @@ fn bit_sync(label: &str, encode: impl Fn(&EncCase) -> Vec<i16>) -> Vec<String> {
         }
     }
     println!(
-        "{label} bit sync: {}/9 modes ({} triplets each)",
+        "conform: {label} bit sync: {}/9 modes ({} triplets each)",
         9 - failing.len(),
         bits.len() / 960
     );
@@ -256,7 +256,7 @@ fn example_cli_round_trips_to_the_decoder_vectors() {
         jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
     });
     println!(
-        "examples/awb.rs: {}/{} encoder inputs (plain and DTX) round-trip to their decoder vectors bit-exact",
+        "conform: examples/awb.rs: {}/{} encoder inputs (plain and DTX) round-trip to their decoder vectors bit-exact",
         cases.len() - failing.len(),
         cases.len()
     );

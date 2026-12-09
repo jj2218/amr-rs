@@ -24,20 +24,10 @@ const MODES: [Mode; 8] = [
     Mode::MR122,
 ];
 
-unsafe extern "C" {
-    fn ref_Speech_Encode_Frame_init(st: *mut *mut c_void, dtx: i32, id: *const u8) -> i32;
-    fn ref_Speech_Encode_Frame_exit(st: *mut *mut c_void);
-    fn ref_Speech_Encode_Frame(
-        st: *mut c_void,
-        mode: i32,
-        speech: *mut i16,
-        serial: *mut i16,
-        used_mode: *mut i32,
-    ) -> i32;
-    fn ref_sid_sync_init(st: *mut *mut c_void) -> i32;
-    fn ref_sid_sync_exit(st: *mut *mut c_void);
-    fn ref_sid_sync(st: *mut c_void, mode: i32, tx_type: *mut i32);
-}
+use ref26073_sys::{
+    ref_Speech_Encode_Frame, ref_Speech_Encode_Frame_exit, ref_Speech_Encode_Frame_init,
+    ref_sid_sync, ref_sid_sync_exit, ref_sid_sync_init,
+};
 
 /// The reference encoder's state (freed on drop, also when an assertion fails).
 struct Ref(*mut c_void, *mut c_void);

@@ -14,7 +14,8 @@ cargo add amr-wb   # AMR-WB, 16 kHz
 | `opencore-sys`, `ref26073-sys`, `ref26173-sys` | test-only (not published): the C oracles, compiled from pinned downloads |
 
 No dependencies. On x86-64 CPUs with AVX2 the hot kernels use it, detected
-at run time; elsewhere the portable code runs, with the same output. Measured results, each
+at run time; elsewhere the portable code runs, with the same output (32-bit x86 without SSE2
+included: no float arithmetic there). Measured results, each
 with the command that reproduces it: [`docs/RESULTS.md`](docs/RESULTS.md).
 
 ## Development

@@ -22,4 +22,4 @@ jobs:
       - run: RUSTFLAGS="--cfg portable" cargo clippy -p amr-nb -p amr-wb --lib --locked -- -D warnings
       - run: cargo clippy -p amr-nb -p amr-wb --lib --locked --target aarch64-unknown-linux-gnu -- -D warnings
       - run: RUSTDOCFLAGS="-D warnings" cargo doc -p amr-nb -p amr-wb --no-deps --locked
-      - run: bash scripts/package-test.sh 
+      - run: bash scripts/package-test.sh

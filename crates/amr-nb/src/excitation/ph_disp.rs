@@ -266,31 +266,17 @@ mod vs_ref {
 
     // The TS 26.073 reference, in the shape of the opencore functions these tests were written
     // against (`o`: its overflow flag; tables unused). opencore only for its table set.
-    unsafe extern "C" {
-        fn ref_ph_disp_reset(s: *mut CState) -> i32;
-        fn ref_ph_disp_lock(s: *mut CState);
-        fn ref_ph_disp_release(s: *mut CState);
-        fn ref_ph_disp(
-            s: *mut CState,
-            mode: i32,
-            x: *mut i16,
-            cb_gain: i16,
-            ltp_gain: i16,
-            inno: *mut i16,
-            pitch_fac: i16,
-            tmp_shift: i16,
-        );
-        fn get_const_tbls(t: *mut std::ffi::c_void); // opaque: also declared in lpc/gains tests
-    }
-    use crate::testutil::with_ref;
+    use opencore_sys::get_const_tbls;
+    use ref26073_sys::with_ref;
+    use ref26073_sys::{ref_ph_disp, ref_ph_disp_lock, ref_ph_disp_release, ref_ph_disp_reset};
     unsafe fn c_ph_disp_reset(s: *mut CState) -> i16 {
-        with_ref(std::ptr::null_mut(), || unsafe { ref_ph_disp_reset(s) }) as i16
+        (unsafe { with_ref(std::ptr::null_mut(), || ref_ph_disp_reset(s.cast())) }) as i16
     }
     unsafe fn c_ph_disp_lock(s: *mut CState) {
-        with_ref(std::ptr::null_mut(), || unsafe { ref_ph_disp_lock(s) })
+        unsafe { with_ref(std::ptr::null_mut(), || ref_ph_disp_lock(s.cast())) }
     }
     unsafe fn c_ph_disp_release(s: *mut CState) {
-        with_ref(std::ptr::null_mut(), || unsafe { ref_ph_disp_release(s) })
+        unsafe { with_ref(std::ptr::null_mut(), || ref_ph_disp_release(s.cast())) }
     }
     #[allow(clippy::too_many_arguments)]
     unsafe fn c_ph_disp(
@@ -305,9 +291,20 @@ mod vs_ref {
         _tbls: *mut CTbls,
         o: *mut i32,
     ) {
-        with_ref(o, || unsafe {
-            ref_ph_disp(s, mode, x, cb_gain, ltp_gain, inno, pitch_fac, tmp_shift)
-        })
+        unsafe {
+            with_ref(o, || {
+                ref_ph_disp(
+                    s.cast(),
+                    mode,
+                    x,
+                    cb_gain,
+                    ltp_gain,
+                    inno,
+                    pitch_fac,
+                    tmp_shift,
+                )
+            })
+        }
     }
 
     fn same(r: &PhDispState, c: &CState) -> bool {
@@ -414,26 +411,21 @@ mod vs_ref {
     }
 
     // The model's operators: TS 26.073's (the reference's basic operators, `o` its flag).
-    unsafe extern "C" {
-        fn ref_L_mult(a: i16, b: i16) -> i32;
-        fn ref_L_mac(a: i32, b: i16, c: i16) -> i32;
-        fn ref_L_shl(a: i32, b: i16) -> i32;
-        fn ref_round(a: i32) -> i16;
-    }
+    use ref26073_sys::{ref_L_mac, ref_L_mult, ref_L_shl, ref_round};
     #[allow(non_snake_case)]
     unsafe fn shim_L_mult(a: i16, b: i16, o: *mut i32) -> i32 {
-        crate::testutil::with_ref(o, || unsafe { ref_L_mult(a, b) })
+        unsafe { with_ref(o, || ref_L_mult(a, b)) }
     }
     #[allow(non_snake_case)]
     unsafe fn shim_L_mac(a: i32, b: i16, c: i16, o: *mut i32) -> i32 {
-        crate::testutil::with_ref(o, || unsafe { ref_L_mac(a, b, c) })
+        unsafe { with_ref(o, || ref_L_mac(a, b, c)) }
     }
     #[allow(non_snake_case)]
     unsafe fn shim_L_shl(a: i32, b: i16, o: *mut i32) -> i32 {
-        crate::testutil::with_ref(o, || unsafe { ref_L_shl(a, b) })
+        unsafe { with_ref(o, || ref_L_shl(a, b)) }
     }
     unsafe fn pv_round(a: i32, o: *mut i32) -> i16 {
-        crate::testutil::with_ref(o, || unsafe { ref_round(a) })
+        unsafe { with_ref(o, || ref_round(a)) }
     }
 
     /// `total_exc` (both forms) vs the C operators composed per sample, as `ph_disp` and

@@ -440,39 +440,14 @@ mod vs_ref {
     use opencore_sys as _;
     use ref26073_sys::{clear_overflow, lock, overflow};
 
-    unsafe extern "C" {
-        fn ref_add(a: i16, b: i16) -> i16;
-        fn ref_sub(a: i16, b: i16) -> i16;
-        fn ref_shl(a: i16, b: i16) -> i16;
-        fn ref_shr(a: i16, b: i16) -> i16;
-        fn ref_shr_r(a: i16, b: i16) -> i16;
-        fn ref_mult(a: i16, b: i16) -> i16;
-        fn ref_mult_r(a: i16, b: i16) -> i16;
-        fn ref_L_mult(a: i16, b: i16) -> i32;
-        fn ref_L_add(a: i32, b: i32) -> i32;
-        fn ref_L_sub(a: i32, b: i32) -> i32;
-        fn ref_L_mac(a: i32, b: i16, c: i16) -> i32;
-        fn ref_L_msu(a: i32, b: i16, c: i16) -> i32;
-        fn ref_L_shl(a: i32, b: i16) -> i32;
-        fn ref_L_shr(a: i32, b: i16) -> i32;
-        fn ref_L_shr_r(a: i32, b: i16) -> i32;
-        fn ref_L_Comp(hi: i16, lo: i16) -> i32;
-        fn ref_L_Extract(a: i32, hi: *mut i16, lo: *mut i16);
-        fn ref_norm_s(a: i16) -> i16;
-        fn ref_norm_l(a: i32) -> i16;
-        fn ref_round(a: i32) -> i16;
-        fn ref_div_s(a: i16, b: i16) -> i16;
-        fn ref_negate(a: i16) -> i16;
-        fn ref_abs_s(a: i16) -> i16;
-        fn ref_L_negate(a: i32) -> i32;
-        fn ref_Mpy_32(a: i16, b: i16, c: i16, d: i16) -> i32;
-        fn ref_Mpy_32_16(a: i16, b: i16, c: i16) -> i32;
-        fn ref_Mac_32(x: i32, a: i16, b: i16, c: i16, d: i16) -> i32;
-        fn ref_Mac_32_16(x: i32, a: i16, b: i16, c: i16) -> i32;
-        // opencore, for `div_s` outside its contract
-        #[link_name = "div_s"]
-        fn oc_div_s(a: i16, b: i16) -> i16;
-    }
+    // opencore, for `div_s` outside its contract
+    use opencore_sys::div_s as oc_div_s;
+    use ref26073_sys::{
+        ref_L_Comp, ref_L_Extract, ref_L_add, ref_L_mac, ref_L_msu, ref_L_mult, ref_L_negate,
+        ref_L_shl, ref_L_shr, ref_L_shr_r, ref_L_sub, ref_Mac_32, ref_Mac_32_16, ref_Mpy_32,
+        ref_Mpy_32_16, ref_abs_s, ref_add, ref_div_s, ref_mult, ref_mult_r, ref_negate, ref_norm_l,
+        ref_norm_s, ref_round, ref_shl, ref_shr, ref_shr_r, ref_sub,
+    };
 
     /// Calls the reference with a cleared global flag; returns (result, flag).
     fn rf<T>(f: impl FnOnce() -> T) -> (T, bool) {

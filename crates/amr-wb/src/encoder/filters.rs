@@ -225,26 +225,10 @@ pub(crate) mod vs_ref {
     use super::*;
     use crate::testutil::{Rng, with_ref};
 
-    unsafe extern "C" {
-        fn refwb_Scale_sig(x: *mut i16, lg: i16, exp: i16);
-        fn refwb_Preemph(x: *mut i16, mu: i16, lg: i16, mem: *mut i16);
-        fn refwb_Preemph2(x: *mut i16, mu: i16, lg: i16, mem: *mut i16);
-        fn refwb_Deemph2(x: *mut i16, mu: i16, lg: i16, mem: *mut i16);
-        fn refwb_Residu(a: *mut i16, m: i16, x: *mut i16, y: *mut i16, lg: i16);
-        fn refwb_Syn_filt(
-            a: *mut i16,
-            m: i16,
-            x: *mut i16,
-            y: *mut i16,
-            lg: i16,
-            mem: *mut i16,
-            update: i16,
-        );
-        fn refwb_Convolve(x: *mut i16, h: *mut i16, y: *mut i16, l: i16);
-        fn refwb_Updt_tar(x: *mut i16, x2: *mut i16, y: *mut i16, gain: i16, l: i16);
-        fn refwb_LP_Decim2(x: *mut i16, l: i16, mem: *mut i16);
-        fn refwb_HP400_12k8(x: *mut i16, lg: i16, mem: *mut i16);
-    }
+    use ref26173_sys::{
+        refwb_Convolve, refwb_Deemph2, refwb_HP400_12k8, refwb_LP_Decim2, refwb_Preemph,
+        refwb_Preemph2, refwb_Residu, refwb_Scale_sig, refwb_Syn_filt, refwb_Updt_tar,
+    };
 
     /// A signal class: random, loud random, full-scale square, quiet.
     pub(crate) fn signal(r: &mut Rng, class: u64, n: usize) -> Vec<i16> {

@@ -8,8 +8,8 @@ use crate::encoder::pitch_ol::pitch_ol;
 use crate::encoder::vad::{Vad, VadState};
 use crate::encoder::vs_ref::whole::Gen;
 use crate::encoder::vs_ref::*;
-use crate::testutil::with_ref;
 use crate::testutil::{N, Rng};
+use ref26073_sys::with_ref;
 use std::ffi::c_void;
 
 /// Pitch_ol with and without DTX (the VAD1 hooks: tone detection, complex detection).
@@ -54,20 +54,8 @@ fn pitch_ol_matches_c() {
     }
 }
 
-unsafe extern "C" {
-    fn ref_Pitch_ol(
-        vad: *mut c_void,
-        mode: i32,
-        sig: *mut i16,
-        pit_min: i16,
-        pit_max: i16,
-        l_frame: i16,
-        idx: i16,
-        dtx: i32,
-    ) -> i16;
-    #[link_name = "comp_corr"]
-    fn c_comp_corr(sig: *mut i16, l_frame: i16, lag_max: i16, lag_min: i16, corr: *mut i32);
-}
+use opencore_sys::comp_corr as c_comp_corr;
+use ref26073_sys::ref_Pitch_ol;
 
 #[allow(clippy::too_many_arguments)]
 unsafe fn c_pitch_ol(
@@ -81,9 +69,11 @@ unsafe fn c_pitch_ol(
     dtx: i32,
     o: *mut CFlag,
 ) -> i16 {
-    with_ref(o, || unsafe {
-        ref_Pitch_ol(vad, mode, sig, pit_min, pit_max, l_frame, idx, dtx)
-    })
+    unsafe {
+        with_ref(o, || {
+            ref_Pitch_ol(vad, mode, sig, pit_min, pit_max, l_frame, idx, dtx)
+        })
+    }
 }
 
 /// Pitch search signal: PIT_MAX history + up to one frame, scaled as `pitch_ol` does.

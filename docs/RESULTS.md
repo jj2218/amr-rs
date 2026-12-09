@@ -199,6 +199,11 @@ Each: **the defect**: its effect. Found: how. Rust: how the port avoids it.
     to different comfort noise (the vectors never reach it). Found: fuzzing `nb_decode_vs_ref`
     (30 min); the port had inherited the clamp. Rust: fixed (test
     `decoder_matches_ref_through_dtx_mute`).
+13. **Out-of-bounds read (UB) in the MR102 open-loop weighting**: on strongly periodic input (a
+    pulse train with a period near 143) the closed-loop lag reaches 144, and `Lag_max`
+    (`p_ol_wgh.cpp`) reads `corrweight[-1]`. Found: an external review's pulse-train sweep
+    (the Rust port panicked on the index). Rust: that lag takes `corrweight[0]`, every other
+    weight the C's (test `pulse_train_at_pit_max_encodes`).
 
 Also differs from the current reference, not a bug: `dtx_enc` recomputes the SID parameters
 while `log_en_index == 0` (an older reference version; the vectors pass either way, the Rust

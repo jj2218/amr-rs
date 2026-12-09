@@ -683,24 +683,11 @@ mod vs_ref {
     use super::tests::{all_kinds, as_written, storage};
     use super::*;
     use crate::testutil::{Rng, with_ref};
-    use std::ffi::c_void;
 
-    unsafe extern "C" {
-        fn tmpfile() -> *mut c_void;
-        fn fwrite(p: *const c_void, size: usize, n: usize, f: *mut c_void) -> usize;
-        fn rewind(f: *mut c_void);
-        fn fclose(f: *mut c_void) -> i32;
-        fn refwb_Init_read_serial(st: *mut *mut c_void) -> i16;
-        fn refwb_Close_read_serial(st: *mut c_void) -> i16;
-        fn refwb_Read_serial(
-            fp: *mut c_void,
-            prms: *mut i16,
-            frame_type: *mut i16,
-            mode: *mut i16,
-            st: *mut c_void,
-            format: i16,
-        ) -> i16;
-    }
+    use ref26173_sys::{
+        fclose, fwrite, refwb_Close_read_serial, refwb_Init_read_serial, refwb_Read_serial, rewind,
+        tmpfile,
+    };
 
     /// One frame as the reference reads it: frame type, mode, bits (0/1, the frame's size).
     type RefFrame = (i16, i16, Vec<i16>);

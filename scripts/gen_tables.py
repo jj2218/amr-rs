@@ -45,7 +45,7 @@ elif CODEC == "wbenc":
               ("log2_tab.h", "table"): "log2_table", ("q_gain2.c", "pred"): "q_gain2_pred",
               ("lp_dec2.c", "h_fir"): "lp_dec2_h_fir"}
     KNOWN = {m.group(1): m.group(2) for m in re.finditer(
-        r"pub\(crate\) static (\w+): \[\w+; \d+\] = \[(.*?)\];", pathlib.Path(sys.argv[4]).read_text(), re.S)}
+        r"pub\(crate\) static (\w+): \[\w+; \d+\] =\s*\[(.*?)\];", pathlib.Path(sys.argv[4]).read_text(), re.S)}
 else:
     sys.exit("usage: gen_tables.py nb|wb|wbenc <dir> <out tables.rs> [decoder tables.rs]")
 
@@ -144,25 +144,19 @@ for f in FILES:
         out.append("")
 
 # Oracle check: every generated table equals the C symbol in the linked opencore library.
-decls, asserts = [], []
+imports, asserts = [], []
 for f in FILES:
     for _, name, _ in tables(f):
         if is_static(f, name) or f.suffix == ".h" or CODEC == "wbenc":
             continue
         rust = name.upper()
-        m = re.search(rf"pub\(crate\) static {rust}: \[(\w+); (\d+)\]", "\n".join(out))
-        ty, n = m.groups()
-        decls.append(f'        #[link_name = "{name}"]\n        static C_{rust}: [{ty}; {n}];')
+        imports.append(f"{name} as C_{rust}")
         asserts.append(f'        assert_eq!(super::{rust}, unsafe {{ C_{rust} }}, "{name}");')
 out += [
-    "#[cfg(test)]",
+    "#[cfg(all(test, oracle))]",
     "#[allow(unsafe_code)]",
     "mod vs_c {",
-    "    use opencore_sys as _; // links the C oracle",
-    "    unsafe extern \"C\" {",
-    *decls,
-    "    }",
-    "",
+    *([f"    use opencore_sys::{{{', '.join(imports)}}};", ""] if imports else []),
     "    #[test]",
     "    fn all_tables_match_c() {",
     *asserts,

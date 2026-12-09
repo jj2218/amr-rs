@@ -880,22 +880,10 @@ mod vs_ref {
     use crate::encoder::acelp2::vs_ref::search_input;
     use crate::testutil::{Rng, with_ref};
 
-    unsafe extern "C" {
-        fn refwb_ACELP_4t64_fx(
-            dn: *mut i16,
-            cn: *mut i16,
-            h: *mut i16,
-            code: *mut i16,
-            y: *mut i16,
-            nbbits: i16,
-            ser_size: i16,
-            index: *mut i16,
-        );
-        fn refwb_quant_4p_4N(pos: *mut i16, n: i16) -> i32;
-        fn refwb_quant_5p_5N(pos: *mut i16, n: i16) -> i32;
-        fn refwb_quant_6p_6N_2(pos: *mut i16, n: i16) -> i32;
-        fn refwb_quant_3p_3N1(p1: i16, p2: i16, p3: i16, n: i16) -> i32;
-    }
+    use ref26173_sys::{
+        refwb_ACELP_4t64_fx, refwb_quant_3p_3N1, refwb_quant_4p_4N, refwb_quant_5p_5N,
+        refwb_quant_6p_6N_2,
+    };
 
     /// Every bit allocation (both 88-bit iteration counts), impulse responses from quiet to
     /// loud (all three `h_shift`s, CR 0036's 2 included), wild ones, zero residuals.

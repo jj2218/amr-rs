@@ -5,8 +5,8 @@
 use crate::encoder::vad2::{Vad2State, ltp_flag_update, r_fft, vad2};
 use crate::encoder::vs_ref::whole::Gen;
 use crate::encoder::vs_ref::*;
-use crate::testutil::with_ref;
 use crate::testutil::{N, Rng};
+use ref26073_sys::with_ref;
 
 #[test]
 fn vad2_matches_c() {
@@ -40,11 +40,7 @@ fn vad2_matches_c() {
     }
 }
 
-unsafe extern "C" {
-    fn ref_vad2(farray: *mut i16, st: *mut CVad2) -> i16;
-    fn ref_r_fft(farray: *mut i16);
-    fn ref_LTP_flag_update(st: *mut CVad2, mode: i16);
-}
+use ref26073_sys::{ref_LTP_flag_update, ref_r_fft, ref_vad2};
 
 #[repr(C)]
 #[derive(Default, Debug, PartialEq)]
@@ -71,16 +67,16 @@ struct CVad2 {
 }
 
 unsafe fn c_vad2(farray: *mut i16, st: *mut CVad2, o: *mut CFlag) -> i16 {
-    with_ref(o, || unsafe { ref_vad2(farray, st) })
+    unsafe { with_ref(o, || ref_vad2(farray, st.cast())) }
 }
 
 unsafe fn c_r_fft(farray: *mut i16, o: *mut CFlag) {
-    with_ref(o, || unsafe { ref_r_fft(farray) })
+    unsafe { with_ref(o, || ref_r_fft(farray)) }
 }
 
 #[allow(non_snake_case)]
 unsafe fn LTP_flag_update(st: *mut CVad2, mode: i16, o: *mut CFlag) {
-    with_ref(o, || unsafe { ref_LTP_flag_update(st, mode) })
+    unsafe { with_ref(o, || ref_LTP_flag_update(st.cast(), mode)) }
 }
 
 fn same2(r: &Vad2State, c: &CVad2) -> bool {

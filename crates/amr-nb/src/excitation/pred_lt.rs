@@ -172,10 +172,7 @@ mod vs_ref {
     use crate::testutil::{N, Rng};
     use opencore_sys as _;
 
-    unsafe extern "C" {
-        #[link_name = "ref_Pred_lt_3or6"]
-        fn c_pred_lt_3or6(exc: *mut i16, t0: i16, frac: i16, l_subfr: i16, flag3: i16);
-    }
+    use ref26073_sys::ref_Pred_lt_3or6 as c_pred_lt_3or6;
 
     const OFF: usize = PIT_MAX + L_INTERPOL;
     const LEN: usize = L_SUBFR + PIT_MAX + L_INTERPOL + 1; // + 1 for L_subfr = 41

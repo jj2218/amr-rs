@@ -5,7 +5,6 @@
 #![allow(unsafe_code)]
 
 use crate::cnst::{CodecMode, L_FRAME, M};
-use crate::encoder::gain_q::GainAdaptState;
 use crate::testutil::{N, Rng};
 use opencore_sys as _;
 use std::ffi::c_void;
@@ -31,52 +30,25 @@ pub(crate) fn mode_of(g: &mut Rng) -> CodecMode {
 const _: usize = M;
 
 /// The TS 26.073 reference (`ref26073-sys`) behind the opencore-shaped signatures these tests
-/// were written against: the tables argument is unused, `o` receives the reference's global
-/// overflow flag (cleared before the call). Each call holds the reference lock.
+/// were written against: the tables argument is unused, the reference's global overflow flag is
+/// ORed into `o` ([`with_ref`]: sticky, as opencore's). Each call holds the reference lock.
 #[allow(clippy::too_many_arguments)]
 pub(crate) mod refc {
     use super::CFlag;
-    use ref26073_sys::{clear_overflow, lock, overflow};
+    pub(crate) use ref26073_sys::with_ref;
 
-    unsafe extern "C" {
-        pub(crate) fn ref_cor_h(h: *mut i16, sign: *mut i16, rr: *mut [i16; 40]);
-        pub(crate) fn ref_Pre_Process(st: *mut i16, signal: *mut i16, lg: i16) -> i32;
-        pub(crate) fn ref_cbsearch(
-            x: *mut i16,
-            h: *mut i16,
-            t0: i16,
-            sharp: i16,
-            gain_pit: i16,
-            res2: *mut i16,
-            code: *mut i16,
-            y: *mut i16,
-            anap: *mut *mut i16,
-            mode: i32,
-            sub_nr: i16,
-        ) -> i32;
-    }
-
-    /// Runs `f` on the reference with a cleared flag, storing the flag in `o` (if not null).
-    pub(crate) unsafe fn call<T>(o: *mut CFlag, f: impl FnOnce() -> T) -> T {
-        let _l = lock();
-        clear_overflow();
-        let r = f();
-        if !o.is_null() {
-            unsafe { *o = overflow() as CFlag };
-        }
-        r
-    }
+    pub(crate) use ref26073_sys::{ref_Pre_Process, ref_cbsearch, ref_cor_h};
 
     /// `Pre_Process` (its state: 6 Word16s, as `Pre_ProcessState`).
     pub(crate) unsafe fn c_pre_process<S>(st: *mut S, signal: *mut i16, lg: i16) {
         unsafe {
-            call(std::ptr::null_mut(), || {
+            with_ref(std::ptr::null_mut(), || {
                 ref_Pre_Process(st.cast(), signal, lg)
             })
         };
     }
     pub(crate) unsafe fn c_cor_h(h: *mut i16, sign: *mut i16, rr: *mut [i16; 40], o: *mut CFlag) {
-        unsafe { call(o, || ref_cor_h(h, sign, rr)) }
+        unsafe { with_ref(o, || ref_cor_h(h, sign, rr)) }
     }
     pub(crate) unsafe fn c_cbsearch(
         x: *mut i16,
@@ -94,7 +66,7 @@ pub(crate) mod refc {
         o: *mut CFlag,
     ) {
         unsafe {
-            call(o, || {
+            with_ref(o, || {
                 ref_cbsearch(x, h, t0, sharp, gain_pit, res2, code, y, anap, mode, sub_nr);
             })
         }
@@ -109,27 +81,12 @@ pub(crate) mod whole {
     use crate::cnst::L_FRAME;
     use crate::decoder::MAX_SERIAL_SIZE;
     use crate::encoder::{Dtx, Encoder};
-    use std::ffi::c_void;
     use std::ptr::null_mut;
 
-    unsafe extern "C" {
-        pub(crate) fn ref_Speech_Encode_Frame_init(
-            st: *mut *mut c_void,
-            dtx: i32,
-            id: *const u8,
-        ) -> i32;
-        pub(crate) fn ref_Speech_Encode_Frame_exit(st: *mut *mut c_void);
-        pub(crate) fn ref_Speech_Encode_Frame(
-            st: *mut c_void,
-            mode: i32,
-            speech: *mut i16,
-            serial: *mut i16,
-            used_mode: *mut i32,
-        ) -> i32;
-        pub(crate) fn ref_sid_sync_init(st: *mut *mut c_void) -> i32;
-        pub(crate) fn ref_sid_sync_exit(st: *mut *mut c_void);
-        pub(crate) fn ref_sid_sync(st: *mut c_void, mode: i32, tx_type: *mut i32);
-    }
+    pub(crate) use ref26073_sys::{
+        ref_Speech_Encode_Frame, ref_Speech_Encode_Frame_exit, ref_Speech_Encode_Frame_init,
+        ref_sid_sync, ref_sid_sync_exit, ref_sid_sync_init,
+    };
 
     /// Signal generator: per segment a random mix of tone, noise, silence and clipping.
     pub(crate) struct Gen {
@@ -250,33 +207,14 @@ pub(crate) mod whole {
     }
 }
 
-unsafe extern "C" {
-    #[link_name = "cbsearch"]
-    pub(crate) fn oc_cbsearch(
-        x: *mut i16,
-        h: *mut i16,
-        t0: i16,
-        sharp: i16,
-        gain_pit: i16,
-        res2: *mut i16,
-        code: *mut i16,
-        y: *mut i16,
-        anap: *mut *mut i16,
-        mode: i32,
-        sub_nr: i16,
-        t: *mut CommonAmrTbls,
-        o: *mut CFlag,
-    );
-}
+pub(crate) use opencore_sys::cbsearch as oc_cbsearch;
 
 #[repr(C)]
 pub(crate) struct CommonAmrTbls {
     pub(crate) ptrs: [*const c_void; 34],
 }
 
-unsafe extern "C" {
-    pub(crate) fn get_const_tbls(t: *mut c_void);
-}
+pub(crate) use opencore_sys::get_const_tbls;
 
 pub(crate) fn tables() -> CommonAmrTbls {
     let mut t = CommonAmrTbls {
@@ -287,60 +225,11 @@ pub(crate) fn tables() -> CommonAmrTbls {
 }
 
 // opencore, for `kernel_timing` (`BENCH=kern`): the speed baseline stays the C we beat.
-unsafe extern "C" {
-    #[link_name = "Convolve"]
-    pub(crate) fn oc_convolve(x: *mut i16, h: *mut i16, y: *mut i16, l: i16);
-    #[link_name = "cor_h"]
-    pub(crate) fn oc_cor_h(h: *mut i16, sign: *mut i16, rr: *mut [i16; 40], o: *mut CFlag);
-    #[link_name = "MR795_gain_quant"]
-    pub(crate) fn oc_mr795_gain_quant(
-        st: *mut GainAdaptState,
-        res: *mut i16,
-        exc: *mut i16,
-        code: *mut i16,
-        frac_coeff: *mut i16,
-        exp_coeff: *mut i16,
-        exp_code_en: i16,
-        frac_code_en: i16,
-        exp_gcode0: i16,
-        frac_gcode0: i16,
-        l_subfr: i16,
-        cod_gain_frac: i16,
-        cod_gain_exp: i16,
-        gp_limit: i16,
-        gain_pit: *mut i16,
-        gain_cod: *mut i16,
-        qua_ener_mr122: *mut i16,
-        qua_ener: *mut i16,
-        anap: *mut *mut i16,
-        t: *mut CommonAmrTbls,
-        o: *mut CFlag,
-    );
-}
+pub(crate) use opencore_sys::{
+    Convolve as oc_convolve, MR795_gain_quant as oc_mr795_gain_quant, cor_h as oc_cor_h,
+};
 
-unsafe extern "C" {
-    #[link_name = "search_10and8i40"]
-    pub(crate) fn c_search_10and8i40(
-        nb_pulse: i16,
-        step: i16,
-        nb_tracks: i16,
-        dn: *mut i16,
-        rr: *mut [i16; 40],
-        ipos: *mut i16,
-        pos_max: *mut i16,
-        codvec: *mut i16,
-        o: *mut CFlag,
-    );
-    #[link_name = "Syn_filt"]
-    pub(crate) fn c_syn_filt(
-        a: *mut i16,
-        x: *mut i16,
-        y: *mut i16,
-        lg: i16,
-        mem: *mut i16,
-        update: i16,
-    );
-}
+pub(crate) use opencore_sys::{Syn_filt as c_syn_filt, search_10and8i40 as c_search_10and8i40};
 
 /// An impulse response: random, decaying at a random rate, sometimes full scale.
 pub(crate) fn impulse(g: &mut Rng, h: &mut [i16]) {

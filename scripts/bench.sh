@@ -10,10 +10,7 @@
 # AB=<ref> BENCH=kern: per kernel, min ns over 3 interleaved runs of each side, and B/A.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# the first codec crate present (a product export has a subset)
-# the codec crates present (crates/*/ but the -sys oracles), as test.sh and the justfile's CODECS
-codecs() { for c in crates/*/; do c=${c%/}; c=${c#crates/}; [[ $c == *-sys ]] || echo "$c"; done; }
-first_codec() { codecs | head -1; }
+. scripts/lib.sh
 crate=${CRATE:-$(first_codec)}  # CRATE=<codec>: another one present
 # A pinned core shared with other load (parallel agents on BENCH_CPU=2) times that load too.
 load=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || echo 0)
@@ -22,7 +19,7 @@ awk -v l="$load" -v n="$(nproc)" 'BEGIN {exit !(l > n)}' \
 # BENCH=all: every codec × side, its "all" line only: a sweep's before/after (run on each tree).
 if [ "${BENCH:-}" = all ]; then
     [ -z "${AB:-}" ] || { echo "bench: BENCH=all doesn't take AB= (run it on each tree)" >&2; exit 1; }
-    for c in $(codecs); do for b in $(case $c in vorbis-enc|sample-rate) ;; *) echo dec ;; esac) enc; do
+    for c in $(codecs); do for b in $(sides "$c"); do
         printf '%-6s %s %s\n' "$c" "$b" "$(env -u BENCH_MODE CRATE=$c BENCH=$b bash "$0" | grep '^all ' || echo failed)"
     done; done
     exit
@@ -34,7 +31,8 @@ if [ "${BENCH:-}" = stages ]; then
         || { echo "bench: $crate has no stage timers (BENCH=stages: amr-nb, amr-wb)" >&2; exit 1; }
     export RUSTFLAGS="${RUSTFLAGS:-} --cfg codec_stages" CARGO_TARGET_DIR="$PWD/target/stages"
     unset BENCH
-    exe=$(cargo bench -p "$crate" --bench codec --no-run 2>&1 | sed -n 's/.*Executable .*(\(.*\)).*/\1/p' | tail -1)
+    exe=$(bench_exe "$crate")
+    [ -x "$exe" ] || { echo "bench: could not build the stage-timed benchmark" >&2; exit 1; }
     taskset -c "${BENCH_CPU:-2}" "$exe" | grep "^stages"
     exit
 fi
@@ -45,9 +43,11 @@ fi
 ab=target/ab
 case "${RUSTFLAGS:-}" in *portable*)
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/portable}"; ab=target/ab-portable ;; esac
-build() { cargo bench -p "$crate" --bench codec --no-run 2>&1 | sed -n 's/.*Executable .*(\(.*\)).*/\1/p' | tail -1; }
-kern() { taskset -c "${BENCH_CPU:-2}" cargo test -q --release -p "$crate" --lib kernel_timing \
-    -- --ignored --nocapture 2>&1 | grep -E " ns$|error|panicked"; }
+# kernel_timing compares with the C oracle: `--cfg oracle` (as `just test`), else 0 tests run;
+# "running 0 tests" fails the run rather than print nothing
+kern() { RUSTFLAGS="${RUSTFLAGS:-} --cfg oracle" taskset -c "${BENCH_CPU:-2}" cargo test -q \
+    --release -p "$crate" --lib kernel_timing -- --ignored --nocapture 2>&1 |
+    grep -E " ns$|error|panicked|running 0 tests" | sed 's/running 0 tests/error: no kernel_timing test ran/'; }
 if [ -n "${AB:-}" ]; then
     # best of 3 reps per run: the A/B takes the median of 3 interleaved runs (15: ~50 min)
     export BENCH_REPS=${BENCH_REPS:-3}
@@ -88,13 +88,12 @@ if [ -n "${AB:-}" ]; then
     med='function med(k,  i, j, t, a) { for (i=1; i<=n[k]; i++) a[i]=r[k, i]
         for (i=1; i<=n[k]; i++) for (j=i+1; j<=n[k]; j++) if (a[j]<a[i]) { t=a[i]; a[i]=a[j]; a[j]=t }
         return a[int((n[k]+1)/2)] }'
-    abs() { case "$1" in /*) echo "$1" ;; *) echo "$2/$1" ;; esac; }
     if [ -n "${B:-}" ]; then
-        b=$(abs "$(cd "$bsrc" && CARGO_TARGET_DIR="$OLDPWD/$ab-b" build)" "$PWD/$bsrc")
+        b=$(cd "$bsrc" && CARGO_TARGET_DIR="$OLDPWD/$ab-b" bench_exe "$crate")
     else
-        b=$(abs "$(build)" "$PWD")
+        b=$(bench_exe "$crate")
     fi
-    a=$(abs "$(cd "$src" && CARGO_TARGET_DIR="$OLDPWD/$ab" build)" "$PWD/$src")
+    a=$(cd "$src" && CARGO_TARGET_DIR="$OLDPWD/$ab" bench_exe "$crate")
     # COUNT=1 (lc3, sample-rate: both trees with BENCH_IMPL): per mode (lc3: default the two points; BENCH_GRID=1:
     # the 20-mode grid; MODES="8k2.5 48k10": those), the Rust side's user instructions and cycles
     # (perf stat, P-core) minus the setup's (BENCH_IMPL=none), min of 3 interleaved runs, and B/A
@@ -147,6 +146,6 @@ if [ "${BENCH:-}" = kern ]; then
     kern
     exit
 fi
-exe=$(build)
+exe=$(bench_exe "$crate")
 [ -x "$exe" ] || { echo "bench: could not locate the benchmark binary" >&2; exit 1; }
 taskset -c "${BENCH_CPU:-2}" "$exe"

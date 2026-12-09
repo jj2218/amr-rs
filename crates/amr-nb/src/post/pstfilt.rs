@@ -216,17 +216,14 @@ mod vs_ref {
         }
     }
 
-    unsafe extern "C" {
-        fn ref_Post_Filter(st: *mut RState, mode: i32, syn: *mut i16, az: *mut i16) -> i32;
-        fn ref_Post_Filter_reset(st: *mut RState) -> i32;
-    }
+    use ref26073_sys::{ref_Post_Filter, ref_Post_Filter_reset};
 
     #[allow(non_snake_case)]
     fn Post_Filter_reset(c: &mut CState) -> i32 {
         let _l = ref26073_sys::lock();
         let mut subs = [0i16; 2];
         let mut r = to_ref(c, &mut subs);
-        let ret = unsafe { ref_Post_Filter_reset(&mut r) };
+        let ret = unsafe { ref_Post_Filter_reset((&raw mut r).cast()) };
         *c = from_ref(&r, &subs);
         ret
     }
@@ -326,7 +323,12 @@ mod vs_ref {
                     let mut subs = [0i16; 2];
                     let mut r = to_ref(&cst, &mut subs);
                     unsafe {
-                        ref_Post_Filter(&mut r, mode as i32, csyn.as_mut_ptr(), az.as_mut_ptr())
+                        ref_Post_Filter(
+                            (&raw mut r).cast(),
+                            mode as i32,
+                            csyn.as_mut_ptr(),
+                            az.as_mut_ptr(),
+                        )
                     };
                     cst = from_ref(&r, &subs);
                 }

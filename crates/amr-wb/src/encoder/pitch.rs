@@ -377,24 +377,10 @@ mod vs_ref {
     use crate::encoder::filters::vs_ref::signal;
     use crate::testutil::{Rng, with_ref};
 
-    unsafe extern "C" {
-        fn refwb_Pitch_fr4(
-            exc: *mut i16,
-            xn: *mut i16,
-            h: *mut i16,
-            t0_min: i16,
-            t0_max: i16,
-            pit_frac: *mut i16,
-            i_subfr: i16,
-            t0_fr2: i16,
-            t0_fr1: i16,
-            l_subfr: i16,
-        ) -> i16;
-        fn refwb_G_pitch(xn: *mut i16, y1: *mut i16, g_coeff: *mut i16, l: i16) -> i16;
-        fn refwb_Gp_clip(ser_size: i16, mem: *mut i16) -> i16;
-        fn refwb_Gp_clip_test_isf(ser_size: i16, isf: *mut i16, mem: *mut i16);
-        fn refwb_Gp_clip_test_gain_pit(ser_size: i16, gain: i16, mem: *mut i16);
-    }
+    use ref26173_sys::{
+        refwb_G_pitch, refwb_Gp_clip, refwb_Gp_clip_test_gain_pit, refwb_Gp_clip_test_isf,
+        refwb_Pitch_fr4,
+    };
 
     /// Lag ranges over [PIT_MIN, PIT_MAX] (the C's 16-wide windows), both resolutions and
     /// subframe kinds; excitation and targets from the signal classes (12-bit and louder),

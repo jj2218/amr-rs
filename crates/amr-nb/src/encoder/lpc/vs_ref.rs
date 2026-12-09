@@ -13,12 +13,11 @@ use crate::encoder::lpc::{
     L_WINDOW, LevinsonState, QPlsfState, autocorr, az_lsp, lag_window, levinson, q_plsf_3, q_plsf_5,
 };
 use crate::encoder::vs_ref::CFlag;
-use crate::encoder::vs_ref::refc::*;
 use crate::encoder::vs_ref::*;
 use crate::tables::{DICO1_LSF_3, DICO2_LSF_3, DICO3_LSF_3, MR515_3_LSF, MR795_1_LSF};
 use crate::tables::{WINDOW_160_80, WINDOW_200_40, WINDOW_232_8};
-use crate::testutil::with_ref;
 use crate::testutil::{N, Rng};
+use ref26073_sys::with_ref;
 
 /// Autocorr alone around its overflow test: energies just below, at and above 2^31 (the C
 /// stops adding at the first negative sum), -32768 samples, loud and quiet signals.
@@ -84,41 +83,12 @@ fn autocorr_matches_c() {
     assert!(n_ov > N / 80, "overflow class too rare: {n_ov}");
 }
 
-unsafe extern "C" {
-    fn ref_Autocorr(x: *mut i16, m: i16, rh: *mut i16, rl: *mut i16, w: *const i16) -> i16;
-    fn ref_Lag_window(m: i16, rh: *mut i16, rl: *mut i16);
-    fn ref_Levinson(st: *mut i16, rh: *mut i16, rl: *mut i16, a: *mut i16, rc: *mut i16) -> i16;
-    fn ref_Az_lsp(a: *mut i16, lsp: *mut i16, old: *mut i16);
-    fn ref_Q_plsf_3(
-        st: *mut [i16; M],
-        mode: i32,
-        lsp: *mut i16,
-        lsp_q: *mut i16,
-        ind: *mut i16,
-        pi: *mut i16,
-    );
-    fn ref_Q_plsf_5(
-        st: *mut [i16; M],
-        l1: *mut i16,
-        l2: *mut i16,
-        q1: *mut i16,
-        q2: *mut i16,
-        ind: *mut i16,
-    );
-    #[link_name = "Chebps_Wrapper"]
-    fn c_chebps(x: i16, f: *mut i16, n: i16, o: *mut CFlag) -> i16;
-    #[link_name = "Test_Vq_subvec3"]
-    fn c_vq_subvec3(
-        r: *mut i16,
-        d: *const i16,
-        wf: *mut i16,
-        n: i16,
-        half: i32,
-        o: *mut CFlag,
-    ) -> i16;
-    #[link_name = "Test_Vq_subvec4"]
-    fn c_vq_subvec4(r: *mut i16, d: *const i16, wf: *mut i16, n: i16, o: *mut CFlag) -> i16;
-}
+use opencore_sys::{
+    Chebps_Wrapper as c_chebps, Test_Vq_subvec3 as c_vq_subvec3, Test_Vq_subvec4 as c_vq_subvec4,
+};
+use ref26073_sys::{
+    ref_Autocorr, ref_Az_lsp, ref_Lag_window, ref_Levinson, ref_Q_plsf_3, ref_Q_plsf_5,
+};
 
 unsafe fn c_autocorr(
     x: *mut i16,
@@ -128,11 +98,11 @@ unsafe fn c_autocorr(
     w: *const i16,
     o: *mut CFlag,
 ) -> i16 {
-    unsafe { call(o, || ref_Autocorr(x, m, rh, rl, w)) }
+    unsafe { with_ref(o, || ref_Autocorr(x, m, rh, rl, w)) }
 }
 
 unsafe fn c_lag_window(m: i16, rh: *mut i16, rl: *mut i16, o: *mut CFlag) {
-    unsafe { call(o, || ref_Lag_window(m, rh, rl)) }
+    unsafe { with_ref(o, || ref_Lag_window(m, rh, rl)) }
 }
 
 unsafe fn c_levinson<S>(
@@ -143,11 +113,11 @@ unsafe fn c_levinson<S>(
     rc: *mut i16,
     o: *mut CFlag,
 ) -> i16 {
-    unsafe { call(o, || ref_Levinson(st.cast(), rh, rl, a, rc)) }
+    (unsafe { with_ref(o, || ref_Levinson(st.cast(), rh, rl, a, rc)) }) as i16
 }
 
 unsafe fn c_az_lsp(a: *mut i16, lsp: *mut i16, old: *mut i16, o: *mut CFlag) {
-    with_ref(o, || unsafe { ref_Az_lsp(a, lsp, old) })
+    unsafe { with_ref(o, || ref_Az_lsp(a, lsp, old)) }
 }
 
 unsafe fn c_q_plsf_3(
@@ -159,7 +129,7 @@ unsafe fn c_q_plsf_3(
     pi: *mut i16,
     o: *mut CFlag,
 ) {
-    with_ref(o, || unsafe { ref_Q_plsf_3(st, mode, lsp, lsp_q, ind, pi) })
+    unsafe { with_ref(o, || ref_Q_plsf_3(st.cast(), mode, lsp, lsp_q, ind, pi)) }
 }
 
 unsafe fn c_q_plsf_5(
@@ -171,7 +141,7 @@ unsafe fn c_q_plsf_5(
     ind: *mut i16,
     o: *mut CFlag,
 ) {
-    with_ref(o, || unsafe { ref_Q_plsf_5(st, l1, l2, q1, q2, ind) })
+    unsafe { with_ref(o, || ref_Q_plsf_5(st.cast(), l1, l2, q1, q2, ind)) }
 }
 
 /// Random descending LSP vectors (cosine domain, as Az_lsp produces them).

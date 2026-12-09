@@ -654,25 +654,11 @@ mod vs_c {
         Decoder_Interface_Decode, Decoder_Interface_exit, Decoder_Interface_init,
         Encoder_Interface_Encode, Encoder_Interface_exit, Encoder_Interface_init,
     };
-    use std::ffi::c_void;
     use std::ptr::null_mut;
 
-    unsafe extern "C" {
-        fn AMREncodeInit(enc: *mut *mut c_void, sid: *mut *mut c_void, dtx: i32) -> i16;
-        fn GSMInitDecode(state: *mut *mut c_void, id: *mut i8) -> i16;
-        fn GSMDecodeFrameExit(state: *mut *mut c_void);
-        fn AMRDecode(st: *mut c_void, ft: i32, bits: *mut u8, pcm: *mut i16, fmt: i32) -> i16;
-        fn AMREncodeExit(enc: *mut *mut c_void, sid: *mut *mut c_void);
-        fn AMREncode(
-            enc: *mut c_void,
-            sid: *mut c_void,
-            mode: i32,
-            input: *mut i16,
-            out: *mut u8,
-            frame_type: *mut i32,
-            format: i16,
-        ) -> i16;
-    }
+    use opencore_sys::{
+        AMRDecode, AMREncode, AMREncodeExit, AMREncodeInit, GSMDecodeFrameExit, GSMInitDecode,
+    };
     const AMR_TX_ETS: i16 = 2;
 
     /// Speech-like bursts alternating with near-silence, so DTX produces SID and NO_DATA frames.

@@ -1,7 +1,7 @@
 //! Shared helpers for differential tests against the C oracle.
 
 /// Deterministic xorshift64* generator: reproducible inputs without extra dependencies.
-pub struct Rng(u64);
+pub struct Rng(pub u64);
 
 impl Rng {
     pub fn new(seed: u64) -> Self {
@@ -45,19 +45,3 @@ impl Rng {
 
 /// Number of random cases per differential test.
 pub const N: usize = 200_000;
-
-/// Runs `f` on the TS 26.073 reference (`ref26073-sys`) holding its lock, with its global
-/// overflow flag cleared first and ORed into `o` after (unless null): the sticky opencore-style
-/// `Flag *pOverflow` the differential tests were written against.
-#[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
-pub fn with_ref<T>(o: *mut i32, f: impl FnOnce() -> T) -> T {
-    let _l = ref26073_sys::lock();
-    ref26073_sys::clear_overflow();
-    let r = f();
-    if !o.is_null() {
-        // SAFETY: callers pass a valid pointer or null.
-        unsafe { *o |= ref26073_sys::overflow() as i32 };
-    }
-    r
-}

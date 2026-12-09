@@ -124,26 +124,7 @@ mod vs_ref {
 
     // The TS 26.073 reference, in the shape of the opencore functions these tests were
     // written against (`ov`/`o`: its overflow flag; table arguments unused).
-    unsafe extern "C" {
-        fn ref_Dec_lag3(
-            index: i16,
-            t0_min: i16,
-            t0_max: i16,
-            i_subfr: i16,
-            t0_prev: i16,
-            t0: *mut i16,
-            t0_frac: *mut i16,
-            flag4: i16,
-        );
-        fn ref_Dec_lag6(
-            index: i16,
-            pit_min: i16,
-            pit_max: i16,
-            i_subfr: i16,
-            t0: *mut i16,
-            t0_frac: *mut i16,
-        );
-    }
+    use ref26073_sys::{ref_Dec_lag3, ref_Dec_lag6};
     #[allow(clippy::too_many_arguments)]
     unsafe fn c_dec_lag3(
         index: i16,
@@ -156,9 +137,11 @@ mod vs_ref {
         flag4: i16,
         o: *mut i32,
     ) {
-        crate::testutil::with_ref(o, || unsafe {
-            ref_Dec_lag3(index, t0_min, t0_max, i_subfr, t0_prev, t0, t0_frac, flag4)
-        })
+        unsafe {
+            ref26073_sys::with_ref(o, || {
+                ref_Dec_lag3(index, t0_min, t0_max, i_subfr, t0_prev, t0, t0_frac, flag4)
+            })
+        }
     }
     unsafe fn c_dec_lag6(
         index: i16,
@@ -169,9 +152,11 @@ mod vs_ref {
         t0_frac: *mut i16,
         o: *mut i32,
     ) {
-        crate::testutil::with_ref(o, || unsafe {
-            ref_Dec_lag6(index, pit_min, pit_max, i_subfr, t0, t0_frac)
-        })
+        unsafe {
+            ref26073_sys::with_ref(o, || {
+                ref_Dec_lag6(index, pit_min, pit_max, i_subfr, t0, t0_frac)
+            })
+        }
     }
 
     /// The decoder's search window around the previous lag (as in `Dec_lag3`'s callers).

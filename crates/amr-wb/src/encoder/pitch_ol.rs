@@ -168,21 +168,7 @@ mod vs_ref {
     use crate::encoder::filters::vs_ref::signal;
     use crate::testutil::{Rng, with_ref};
 
-    unsafe extern "C" {
-        fn refwb_Pitch_med_ol(
-            wsp: *mut i16,
-            l_min: i16,
-            l_max: i16,
-            l_frame: i16,
-            l_0: i16,
-            gain: *mut i16,
-            hp_wsp_mem: *mut i16,
-            old_hp_wsp: *mut i16,
-            wght_flg: i16,
-        ) -> i16;
-        fn refwb_Med_olag(prev: i16, old: *mut i16) -> i16;
-        fn refwb_scale_mem_Hp_wsp(mem: *mut i16, exp: i16);
-    }
+    use ref26173_sys::{refwb_Med_olag, refwb_Pitch_med_ol, refwb_scale_mem_Hp_wsp};
 
     /// Sequences of half and whole frames (64, 128) over signal classes (the 12-bit scaled
     /// weighted speech and louder), random old lags and weighting flags, memory rescaling.

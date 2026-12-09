@@ -3,6 +3,13 @@
 One section per release, newest first. The release commit in the repository carries the
 section of each crate it releases.
 
+## 0.2.4 (2026-12-09)
+Fixed
+- On 32-bit x86 without SSE2 (x87 floats) the encoder's output differed from every other
+  target: a float floor in the codebook-gain averaging is no floor at x87's 80-bit
+  precision. That step now takes the C's integer form there; the output is the same on
+  every target (i586 tested equal to x86-64).
+
 ## 0.2.3 (2026-12-06)
 Fixed
 - The encoder panicked at 10.2 kbit/s on strongly periodic input (a pulse train with a period

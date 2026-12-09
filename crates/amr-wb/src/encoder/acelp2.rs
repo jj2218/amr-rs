@@ -288,17 +288,7 @@ pub(crate) mod vs_ref {
     use crate::encoder::filters::vs_ref::signal;
     use crate::testutil::{Rng, with_ref};
 
-    unsafe extern "C" {
-        fn refwb_cor_h_x(h: *mut i16, x: *mut i16, dn: *mut i16);
-        fn refwb_ACELP_2t64_fx(
-            dn: *mut i16,
-            cn: *mut i16,
-            h: *mut i16,
-            code: *mut i16,
-            y: *mut i16,
-            index: *mut i16,
-        );
-    }
+    use ref26173_sys::{refwb_ACELP_2t64_fx, refwb_cor_h_x};
 
     /// A codebook-search input: impulse response (Q12, decaying, or wild), target, residual.
     pub(crate) fn search_input(

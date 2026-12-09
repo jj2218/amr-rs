@@ -63,9 +63,7 @@ mod vs_ref {
     use super::*;
     use crate::testutil::{Rng, with_ref};
 
-    unsafe extern "C" {
-        fn refwb_Decim_12k8(sig16k: *mut i16, lg: i16, sig12k8: *mut i16, mem: *mut i16);
-    }
+    use ref26173_sys::refwb_Decim_12k8;
 
     /// Frames (320) and the coder's lookahead calls (L_FILT16k = 15) over 1000-call sequences:
     /// random, loud (full scale) and square waves (the saturating round); outputs and memory.

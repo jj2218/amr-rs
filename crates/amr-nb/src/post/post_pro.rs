@@ -170,18 +170,15 @@ mod vs_ref {
 
     // The TS 26.073 reference, in the shape of the opencore functions these tests were
     // written against (`ov`/`o`: its overflow flag; table arguments unused).
-    unsafe extern "C" {
-        fn ref_Post_Process(st: *mut CState, sig: *mut i16, lg: i16) -> i32;
-        fn ref_Post_Process_reset(st: *mut CState) -> i32;
-    }
+    use ref26073_sys::{ref_Post_Process, ref_Post_Process_reset};
     #[allow(non_snake_case)]
     unsafe fn Post_Process(st: *mut CState, sig: *mut i16, lg: i16, ov: *mut i32) {
-        crate::testutil::with_ref(ov, || unsafe { ref_Post_Process(st, sig, lg) });
+        unsafe { ref26073_sys::with_ref(ov, || ref_Post_Process(st.cast(), sig, lg)) };
     }
     #[allow(non_snake_case)]
     unsafe fn Post_Process_reset(st: *mut CState) -> i16 {
-        crate::testutil::with_ref(std::ptr::null_mut(), || unsafe {
-            ref_Post_Process_reset(st)
+        (unsafe {
+            ref26073_sys::with_ref(std::ptr::null_mut(), || ref_Post_Process_reset(st.cast()))
         }) as i16
     }
 

@@ -411,13 +411,10 @@ mod vs_ref {
     use crate::encoder::filters::vs_ref::signal;
     use crate::testutil::{Rng, with_ref};
 
-    unsafe extern "C" {
-        fn refwb_wb_vad_init(st: *mut *mut VadState) -> i16;
-        fn refwb_wb_vad_exit(st: *mut *mut VadState);
-        fn refwb_wb_vad(st: *mut VadState, input: *mut i16) -> i16;
-        fn refwb_wb_vad_tone_detection(st: *mut VadState, p_gain: i16);
-        fn refwb_ilog2(mant: i16) -> i16;
-    }
+    use ref26173_sys::{
+        refwb_ilog2, refwb_wb_vad, refwb_wb_vad_exit, refwb_wb_vad_init,
+        refwb_wb_vad_tone_detection,
+    };
 
     #[test]
     fn ilog2_matches_reference() {
@@ -439,7 +436,7 @@ mod vs_ref {
             let mut st = VadState::new();
             let mut c: *mut VadState = std::ptr::null_mut();
             // SAFETY: init allocates the state, exit frees it.
-            with_ref(|| unsafe { refwb_wb_vad_init(&mut c) });
+            with_ref(|| unsafe { refwb_wb_vad_init((&raw mut c).cast()) });
             for call in 0..400u64 {
                 let phase = (call / (5 + seq % 40)) % 5;
                 let mut x: [i16; FRAME_LEN] = match phase {
@@ -463,14 +460,18 @@ mod vs_ref {
                 with_ref(|| {
                     // SAFETY: a live state, a 256-sample frame.
                     unsafe {
-                        assert_eq!(f, refwb_wb_vad(c, x.as_mut_ptr()), "wb_vad {seq} {call}");
-                        refwb_wb_vad_tone_detection(c, g);
+                        assert_eq!(
+                            f,
+                            refwb_wb_vad(c.cast(), x.as_mut_ptr()),
+                            "wb_vad {seq} {call}"
+                        );
+                        refwb_wb_vad_tone_detection(c.cast(), g);
                         assert_eq!(st, *c, "VadVars {seq} {call}");
                     }
                 });
             }
             // SAFETY: frees the state from init.
-            with_ref(|| unsafe { refwb_wb_vad_exit(&mut c) });
+            with_ref(|| unsafe { refwb_wb_vad_exit((&raw mut c).cast()) });
         }
     }
 }

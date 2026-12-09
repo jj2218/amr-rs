@@ -6,10 +6,7 @@
 # Portable path: RUSTFLAGS="--cfg portable". CRATE=<crate>: another codec (default amr-nb).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# the first codec crate present (a product export has a subset)
-# the codec crates present (crates/*/ but the -sys oracles), as test.sh and the justfile's CODECS
-codecs() { for c in crates/*/; do c=${c%/}; c=${c#crates/}; [[ $c == *-sys ]] || echo "$c"; done; }
-first_codec() { codecs | head -1; }
+. scripts/lib.sh
 crate=${CRATE:-$(first_codec)}  # CRATE=<codec>: another one present
 case "${RUSTFLAGS:-}" in *portable*)
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/portable}" ;; esac

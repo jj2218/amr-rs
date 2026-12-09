@@ -1,7 +1,7 @@
 //! Test helpers (copied from amr-nb's, as the workbench rules say: copy, don't share).
 
 /// Deterministic xorshift64* generator: reproducible inputs without extra dependencies.
-pub struct Rng(u64);
+pub struct Rng(pub u64);
 
 impl Rng {
     pub fn new(seed: u64) -> Self {

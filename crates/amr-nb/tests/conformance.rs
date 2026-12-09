@@ -6,43 +6,14 @@ mod common;
 use common::{
     COD_FRAME, Case, EncCase, L_FRAME, MAX_SERIAL_SIZE, run_all, run_all_enc, run_all_sync,
 };
-use std::ffi::c_void;
 use std::ptr::null_mut;
 
-unsafe extern "C" {
-    fn GSMInitDecode(state: *mut *mut c_void, id: *mut i8) -> i16;
-    fn GSMDecodeFrameExit(state: *mut *mut c_void);
-    fn Speech_Decode_Frame_reset(state: *mut c_void) -> i16;
-    fn AMRDecode(
-        state: *mut c_void,
-        frame_type: i32,
-        bits: *mut u8,
-        pcm: *mut i16,
-        format: i32,
-    ) -> i16;
-    fn AMREncodeInit(enc: *mut *mut c_void, sid: *mut *mut c_void, dtx: i32) -> i16;
-    fn AMREncodeExit(enc: *mut *mut c_void, sid: *mut *mut c_void);
-    fn AMREncodeReset(enc: *mut c_void, sid: *mut c_void) -> i16;
-    fn AMREncode(
-        enc: *mut c_void,
-        sid: *mut c_void,
-        mode: i32,
-        input: *mut i16,
-        out: *mut u8,
-        frame_type: *mut i32,
-        format: i16,
-    ) -> i16;
-    static prmnofsf: [i16; 8];
-    static bitno_MR475: [i16; 17];
-    static bitno_MR515: [i16; 19];
-    static bitno_MR59: [i16; 19];
-    static bitno_MR67: [i16; 19];
-    static bitno_MR74: [i16; 19];
-    static bitno_MR795: [i16; 23];
-    static bitno_MR102: [i16; 39];
-    static bitno_MR122: [i16; 57];
-}
 use opencore_sys as _;
+use opencore_sys::{
+    AMRDecode, AMREncode, AMREncodeExit, AMREncodeInit, AMREncodeReset, GSMDecodeFrameExit,
+    GSMInitDecode, Speech_Decode_Frame_reset, bitno_MR59, bitno_MR67, bitno_MR74, bitno_MR102,
+    bitno_MR122, bitno_MR475, bitno_MR515, bitno_MR795, prmnofsf,
+};
 
 const ETS: i32 = 0; // decoder input format
 const AMR_TX_ETS: i16 = 2; // encoder output format
@@ -405,7 +376,7 @@ fn example_cli_round_trips_to_the_decoder_vectors() {
         jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
     });
     println!(
-        "examples/amr.rs: {}/{} encoder inputs (plain and DTX) round-trip to their decoder vectors bit-exact",
+        "conform: examples/amr.rs: {}/{} encoder inputs (plain and DTX) round-trip to their decoder vectors bit-exact",
         cases.len() - failing.len(),
         cases.len()
     );

@@ -10,52 +10,12 @@ use crate::lpc::{isf_isp, isp_az};
 use crate::synthesis::*;
 use crate::testutil::{Rng, with_ref};
 
-unsafe extern "C" {
-    fn refwb_shl(a: i16, b: i16) -> i16;
-    fn refwb_L_shl(a: i32, b: i16) -> i32;
-    fn refwb_L_shr(a: i32, b: i16) -> i32;
-    fn refwb_L_shr_r(a: i32, b: i16) -> i32;
-    fn refwb_round(a: i32) -> i16;
-    fn refwb_norm_s(a: i16) -> i16;
-    fn refwb_norm_l(a: i32) -> i16;
-    fn refwb_Pow2(exponant: i16, fraction: i16) -> i32;
-    fn refwb_Isf_isp(isf: *mut i16, isp: *mut i16, m: i16);
-    fn refwb_Pred_lt4(exc: *mut i16, t0: i16, frac: i16, l_subfr: i16);
-    fn refwb_Phase_dispersion(
-        gain_code: i16,
-        gain_pit: i16,
-        code: *mut i16,
-        mode: i16,
-        disp_mem: *mut i16,
-    );
-    fn refwb_Syn_filt_32(
-        a: *mut i16,
-        m: i16,
-        exc: *mut i16,
-        q: i16,
-        hi: *mut i16,
-        lo: *mut i16,
-        lg: i16,
-    );
-    fn refwb_Syn_filt(
-        a: *mut i16,
-        m: i16,
-        x: *mut i16,
-        y: *mut i16,
-        lg: i16,
-        mem: *mut i16,
-        update: i16,
-    );
-    fn refwb_Deemph_32(hi: *mut i16, lo: *mut i16, y: *mut i16, mu: i16, l: i16, mem: *mut i16);
-    fn refwb_HP50_12k8(signal: *mut i16, lg: i16, mem: *mut i16);
-    fn refwb_HP400_12k8(signal: *mut i16, lg: i16, mem: *mut i16);
-    fn refwb_Oversamp_16k(sig12k8: *mut i16, lg: i16, sig16k: *mut i16, mem: *mut i16);
-    fn refwb_Filt_6k_7k(signal: *mut i16, lg: i16, mem: *mut i16);
-    fn refwb_Filt_7k(signal: *mut i16, lg: i16, mem: *mut i16);
-    fn refwb_Dot_product12(x: *mut i16, y: *mut i16, lg: i16, exp: *mut i16) -> i32;
-    fn refwb_Isp_Az(isp: *mut i16, a: *mut i16, m: i16, adaptive_scaling: i16);
-    fn refwb_agc2(sig_in: *mut i16, sig_out: *mut i16, l_trm: i16);
-}
+use ref26173_sys::{
+    refwb_Deemph_32, refwb_Dot_product12, refwb_Filt_6k_7k, refwb_Filt_7k, refwb_HP50_12k8,
+    refwb_HP400_12k8, refwb_Isf_isp, refwb_Isp_Az, refwb_L_shl, refwb_L_shr, refwb_L_shr_r,
+    refwb_Oversamp_16k, refwb_Phase_dispersion, refwb_Pow2, refwb_Pred_lt4, refwb_Syn_filt,
+    refwb_Syn_filt_32, refwb_agc2, refwb_norm_l, refwb_norm_s, refwb_round, refwb_shl,
+};
 
 const N: usize = 50_000;
 

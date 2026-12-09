@@ -137,22 +137,7 @@ mod vs_ref {
     use crate::encoder::pitch::g_pitch;
     use crate::testutil::{Rng, with_ref};
 
-    unsafe extern "C" {
-        fn refwb_Q_gain2(
-            xn: *mut i16,
-            y1: *mut i16,
-            q_xn: i16,
-            y2: *mut i16,
-            code: *mut i16,
-            g_coeff: *mut i16,
-            l_subfr: i16,
-            nbits: i16,
-            gain_pit: *mut i16,
-            gain_cod: *mut i32,
-            gp_clip: i16,
-            mem: *mut i16,
-        ) -> i16;
-    }
+    use ref26173_sys::refwb_Q_gain2;
 
     /// Sequences (the predictor memory) over both table sizes, clipping on and off, targets
     /// and filtered vectors from the signal classes, sparse codevectors (Q9 pulses).

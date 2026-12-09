@@ -6,7 +6,7 @@ use crate::encoder::vad::{VadState, vad1};
 use crate::encoder::vs_ref::whole::Gen;
 use crate::encoder::vs_ref::*;
 use crate::testutil::Rng;
-use crate::testutil::with_ref;
+use ref26073_sys::with_ref;
 
 #[test]
 fn vad1_matches_c() {
@@ -36,10 +36,7 @@ fn vad1_matches_c() {
     }
 }
 
-unsafe extern "C" {
-    fn ref_vad1_reset(st: *mut CVad1) -> i32;
-    fn ref_vad1(st: *mut CVad1, in_buf: *mut i16) -> i16;
-}
+use ref26073_sys::{ref_vad1, ref_vad1_reset};
 
 #[repr(C)]
 #[derive(Default, Debug, PartialEq)]
@@ -70,11 +67,11 @@ struct CVad1 {
 }
 
 unsafe fn vad1_reset(st: *mut CVad1) -> i16 {
-    with_ref(std::ptr::null_mut(), || unsafe { ref_vad1_reset(st) }) as i16
+    (unsafe { with_ref(std::ptr::null_mut(), || ref_vad1_reset(st.cast())) }) as i16
 }
 
 unsafe fn c_vad1(st: *mut CVad1, in_buf: *mut i16, o: *mut CFlag) -> i16 {
-    with_ref(o, || unsafe { ref_vad1(st, in_buf) })
+    unsafe { with_ref(o, || ref_vad1(st.cast(), in_buf)) }
 }
 
 fn same1(r: &VadState, c: &CVad1) -> bool {

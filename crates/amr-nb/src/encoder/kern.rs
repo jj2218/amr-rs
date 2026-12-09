@@ -106,10 +106,7 @@ fn kernel_timing() {
         *sig = pitch_signal(&mut g);
     }
     {
-        unsafe extern "C" {
-            #[link_name = "Pred_lt_3or6"]
-            fn c_pred_lt(exc: *mut i16, t0: i16, frac: i16, l: i16, flag3: i16, o: *mut i32);
-        }
+        use opencore_sys::Pred_lt_3or6 as c_pred_lt;
         // the encoder's call: l_subfr 41, lags over the whole range, both resolutions,
         // frac -2..=2 (all but the 1/6 resolution's frac 3)
         const OFF: usize = PIT_MAX + 11;
@@ -330,7 +327,7 @@ fn kernel_timing() {
         let [a, b, d] = &mut v;
         unsafe {
             oc_mr795_gain_quant(
-                &mut st,
+                (&raw mut st).cast(),
                 a.as_mut_ptr(),
                 b.as_mut_ptr(),
                 d.as_mut_ptr(),
@@ -349,7 +346,7 @@ fn kernel_timing() {
                 q1,
                 q2,
                 &mut anap,
-                &mut t,
+                (&raw mut t).cast(),
                 &mut o,
             )
         };

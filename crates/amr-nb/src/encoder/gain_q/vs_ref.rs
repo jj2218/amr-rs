@@ -35,83 +35,10 @@ fn g_code_matches_ref() {
     }
 }
 
-unsafe extern "C" {
-    fn ref_G_code(xn2: *const i16, y2: *const i16) -> i16;
-    fn ref_q_gain_code(
-        mode: i32,
-        exp: i16,
-        frac: i16,
-        gain: *mut i16,
-        qe122: *mut i16,
-        qe: *mut i16,
-    ) -> i16;
-    fn ref_Qua_gain(
-        mode: i32,
-        exp_gcode0: i16,
-        frac_gcode0: i16,
-        frac: *mut i16,
-        exp: *mut i16,
-        gp_limit: i16,
-        gp: *mut i16,
-        gc: *mut i16,
-        q1: *mut i16,
-        q2: *mut i16,
-    ) -> i16;
-    fn ref_MR475_gain_quant(
-        pred: *mut [i16; 8],
-        e0: i16,
-        f0: i16,
-        ec0: *mut i16,
-        fc0: *mut i16,
-        te0: i16,
-        tf0: i16,
-        code: *mut i16,
-        e1: i16,
-        f1: i16,
-        ec1: *mut i16,
-        fc1: *mut i16,
-        te1: i16,
-        tf1: i16,
-        gp_limit: i16,
-        p0: *mut i16,
-        c0: *mut i16,
-        p1: *mut i16,
-        c1: *mut i16,
-    ) -> i16;
-    fn ref_calc_filt_energies(
-        mode: i32,
-        xn: *mut i16,
-        xn2: *mut i16,
-        y1: *mut i16,
-        y2: *mut i16,
-        g_coeff: *mut i16,
-        frac: *mut i16,
-        exp: *mut i16,
-        cgf: *mut i16,
-        cge: *mut i16,
-    );
-    fn ref_MR795_gain_quant(
-        st: *mut GainAdaptState,
-        res: *mut i16,
-        exc: *mut i16,
-        code: *mut i16,
-        frac_coeff: *mut i16,
-        exp_coeff: *mut i16,
-        exp_code_en: i16,
-        frac_code_en: i16,
-        exp_gcode0: i16,
-        frac_gcode0: i16,
-        l_subfr: i16,
-        cod_gain_frac: i16,
-        cod_gain_exp: i16,
-        gp_limit: i16,
-        gain_pit: *mut i16,
-        gain_cod: *mut i16,
-        qua_ener_mr122: *mut i16,
-        qua_ener: *mut i16,
-        anap: *mut *mut i16,
-    );
-}
+use ref26073_sys::{
+    ref_G_code, ref_MR475_gain_quant, ref_MR795_gain_quant, ref_Qua_gain, ref_calc_filt_energies,
+    ref_q_gain_code,
+};
 
 unsafe fn c_qua_gain(
     mode: i32,
@@ -128,7 +55,7 @@ unsafe fn c_qua_gain(
     o: *mut CFlag,
 ) -> i16 {
     unsafe {
-        call(o, || {
+        with_ref(o, || {
             ref_Qua_gain(
                 mode,
                 exp_gcode0,
@@ -168,7 +95,7 @@ unsafe fn c_mr475_gain_quant(
     o: *mut CFlag,
 ) -> i16 {
     unsafe {
-        call(o, || {
+        with_ref(o, || {
             ref_MR475_gain_quant(
                 pred, e0, f0, ec0, fc0, te0, tf0, code, e1, f1, ec1, fc1, te1, tf1, gp_limit, p0,
                 c0, p1, c1,
@@ -191,7 +118,7 @@ unsafe fn c_calc_filt_energies(
     o: *mut CFlag,
 ) {
     unsafe {
-        call(o, || {
+        with_ref(o, || {
             ref_calc_filt_energies(mode, xn, xn2, y1, y2, g_coeff, frac, exp, cgf, cge)
         })
     }
@@ -527,7 +454,7 @@ fn mr795_gain_quant_matches_ref() {
             let (mut f, mut e) = (x.frac, x.exp);
             let [a, b, d] = &mut cv;
             ref_MR795_gain_quant(
-                &mut cst,
+                (&raw mut cst).cast(),
                 a.as_mut_ptr(),
                 b.as_mut_ptr(),
                 d.as_mut_ptr(),

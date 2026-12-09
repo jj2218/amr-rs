@@ -7,34 +7,14 @@
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-use std::ffi::c_void;
 use std::hint::black_box;
 use std::ptr::null_mut;
 use std::time::Instant;
 
-unsafe extern "C" {
-    fn GSMInitDecode(state: *mut *mut c_void, id: *mut i8) -> i16;
-    fn GSMDecodeFrameExit(state: *mut *mut c_void);
-    fn AMRDecode(
-        state: *mut c_void,
-        frame_type: i32,
-        bits: *mut u8,
-        pcm: *mut i16,
-        format: i32,
-    ) -> i16;
-    fn AMREncodeInit(enc: *mut *mut c_void, sid: *mut *mut c_void, dtx: i32) -> i16;
-    fn AMREncodeExit(enc: *mut *mut c_void, sid: *mut *mut c_void);
-    fn AMREncode(
-        enc: *mut c_void,
-        sid: *mut c_void,
-        mode: i32,
-        input: *mut i16,
-        out: *mut u8,
-        frame_type: *mut i32,
-        format: i16,
-    ) -> i16;
-}
 use opencore_sys as _;
+use opencore_sys::{
+    AMRDecode, AMREncode, AMREncodeExit, AMREncodeInit, GSMDecodeFrameExit, GSMInitDecode,
+};
 
 const MODES: [&str; 8] = ["475", "515", "59", "67", "74", "795", "102", "122"];
 

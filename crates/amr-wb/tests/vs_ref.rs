@@ -58,11 +58,11 @@ fn stress_streams_match_reference() {
             }
         }
         println!(
-            "amr-wb vs ref26173, {mix:?}: {}/{n} streams bit-exact",
+            "conform: amr-wb vs ref26173, {mix:?}: {}/{n} streams bit-exact",
             n as usize - bad.len()
         );
         for b in bad.iter().take(3) {
-            println!("  differs: {b}");
+            println!("conform:   differs: {b}");
         }
         failing += bad.len();
     }
