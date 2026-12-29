@@ -5,9 +5,9 @@
 //! off. Every output word is compared.
 mod common;
 
-use amr_wb::{Dtx, Encoder, Mode};
+use amr_wb::{Dtx, Encoder, L_FRAME, Mode};
 use common::stress::Rng;
-use common::{cod_words, encoder_cases};
+use common::{COD_WORDS, cod_words, encoder_cases};
 
 /// An input class with its parameters, held for a run of frames.
 #[derive(Clone, Copy, Debug)]
@@ -48,16 +48,16 @@ fn pick(r: &mut Rng) -> Class {
     }
 }
 
-/// One 320-sample frame of `class` at time `t` (samples; advanced).
-fn frame(r: &mut Rng, class: Class, speech: &[i16], t: &mut usize) -> [i16; 320] {
-    let mut f = [0i16; 320];
+/// One frame of `class` at time `t` (samples; advanced).
+fn frame(r: &mut Rng, class: Class, speech: &[i16], t: &mut usize) -> [i16; L_FRAME] {
+    let mut f = [0i16; L_FRAME];
     let start = *t;
-    *t += 320;
+    *t += L_FRAME;
     for (i, v) in f.iter_mut().enumerate() {
         let n = start + i;
         *v = match class {
             Class::Speech(g) => (speech[n % speech.len()] as i32 * g).clamp(-32768, 32767) as i16,
-            Class::Noise(k) => ((r.next() as i16) as i32 >> (15 - k)) as i16,
+            Class::Noise(k) => ((r.u64() as i16) as i32 >> (15 - k)) as i16,
             Class::Tone(fr, a, sweep) => {
                 let s = n as f64 / 16000.0;
                 (a * (std::f64::consts::TAU * (fr + sweep * s) * s).sin()) as i16
@@ -73,7 +73,7 @@ fn frame(r: &mut Rng, class: Class, speech: &[i16], t: &mut usize) -> [i16; 320]
             Class::Homing => 8,
             Class::Bursts => {
                 if r.chance(5) {
-                    r.next() as i16
+                    r.u64() as i16
                 } else {
                     speech[n % speech.len()]
                 }
@@ -86,13 +86,13 @@ fn frame(r: &mut Rng, class: Class, speech: &[i16], t: &mut usize) -> [i16; 320]
 /// Runs `frames` frames of a stream (classes held for runs of frames, modes switching)
 /// through both encoders; returns the first differing frame.
 fn stream(seed: u64, frames: usize, dtx: bool, speech: &[i16]) -> Option<String> {
-    let mut r = Rng::seeded(seed);
+    let mut r = Rng::new(seed);
     let mut rust = Encoder::new(if dtx { Dtx::On } else { Dtx::Off });
     let mut c = ref26173_sys::Encoder::new(dtx);
     let mut t = 0;
     let mut class = pick(&mut r);
     let mut mode = r.below(9) as u8;
-    let mut want = [0i16; 480];
+    let mut want = [0i16; COD_WORDS];
     for n in 0..frames {
         if r.chance(8) {
             class = pick(&mut r);
@@ -136,19 +136,19 @@ fn stress_streams_match_reference() {
 
 /// Speech with pauses, 600 frames: 30 frames of T00's speech (repeated), then 30 of silence
 /// (the DTX periods), with the mode changing every 60 frames (each mode).
-fn speech_with_pauses() -> Vec<(Mode, [i16; 320])> {
+fn speech_with_pauses() -> Vec<(Mode, [i16; L_FRAME])> {
     let speech: Vec<i16> = encoder_cases()
         .into_iter()
         .find(|c| c.name.contains("T00"))
         .unwrap()
         .input;
-    let chunks = speech.as_chunks::<320>().0;
+    let chunks = speech.as_chunks::<L_FRAME>().0;
     (0..600)
         .map(|n| {
             let pcm = if (n / 30) % 2 == 0 {
                 chunks[n % chunks.len()]
             } else {
-                [0; 320]
+                [0; L_FRAME]
             };
             (Mode::ALL[(n / 60) % 9], pcm)
         })
@@ -211,7 +211,7 @@ fn awb_matches_the_reference_writer() {
     assert!(first_cn > 0, "no SID_FIRST frame with comfort-noise bits");
 
     let mut c = ref26173_sys::Encoder::new(true);
-    let mut words = [0i16; 480];
+    let mut words = [0i16; COD_WORDS];
     // SAFETY: `Write_serial` reads at most 477 bits of `prms`; the state and file are live
     // until closed. It touches no global (no lock needed; `encode` takes it).
     let theirs = unsafe {

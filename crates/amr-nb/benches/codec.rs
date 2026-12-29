@@ -2,21 +2,14 @@
 //! the `.COD` streams, the encoder on the `.INP` speech. `BENCH=dec` or `BENCH=enc` runs one
 //! side only. Run via `just bench` (pins one core). Prints µs/frame (best of BENCH_REPS,
 //! default 15) and the speedup. `just profile` runs it once under callgrind.
-#![allow(unsafe_code)] // FFI to the C baseline
 
 #[path = "../tests/common/mod.rs"]
 mod common;
 
 use std::hint::black_box;
-use std::ptr::null_mut;
 use std::time::Instant;
 
-use opencore_sys as _;
-use opencore_sys::{
-    AMRDecode, AMREncode, AMREncodeExit, AMREncodeInit, GSMDecodeFrameExit, GSMInitDecode,
-};
-
-const MODES: [&str; 8] = ["475", "515", "59", "67", "74", "795", "102", "122"];
+use opencore_sys::{ETS_WORDS, NbDecoder, NbEncoder};
 
 fn reps() -> usize {
     std::env::var("BENCH_REPS")
@@ -33,11 +26,11 @@ fn wanted(name: &str) -> bool {
 /// Exits on an unknown `BENCH_MODE` (it would run nothing) or `BENCH` (it would run both sides).
 fn check_mode() {
     if let Ok(m) = std::env::var("BENCH_MODE")
-        && !MODES.contains(&m.as_str())
+        && !common::MODE_NAMES.contains(&m.as_str())
     {
         eprintln!(
             "bench: unknown BENCH_MODE '{m}' (modes: {})",
-            MODES.join(" ")
+            common::MODE_NAMES.join(" ")
         );
         std::process::exit(2);
     }
@@ -58,20 +51,6 @@ fn best<F: FnMut()>(mut f: F) -> f64 {
         })
         .fold(f64::INFINITY, f64::min)
 }
-
-/// `AMREncode` output format: ETS (one Word16 per bit), the cheapest packing.
-const AMR_TX_ETS: i16 = 2;
-
-const MODE: [amr_nb::Mode; 8] = [
-    amr_nb::Mode::MR475,
-    amr_nb::Mode::MR515,
-    amr_nb::Mode::MR59,
-    amr_nb::Mode::MR67,
-    amr_nb::Mode::MR74,
-    amr_nb::Mode::MR795,
-    amr_nb::Mode::MR102,
-    amr_nb::Mode::MR122,
-];
 
 fn main() {
     check_mode();
@@ -125,13 +104,17 @@ fn decoder() {
     stages_head("dec", &amr_nb::stages::NAMES_DEC);
     println!("decoder {:>9} {:>10} {:>8}", "rust µs", "c µs", "speedup");
     let (mut tr, mut tc, mut tn) = (0.0, 0.0, 0usize);
-    for (m, name) in MODES.iter().enumerate().filter(|(_, n)| wanted(n)) {
+    for (m, name) in common::MODE_NAMES
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| wanted(n))
+    {
         let set: Vec<_> = cases
             .iter()
             .filter(|c| c.name.starts_with("nodtx/") && c.name.ends_with(&format!("_{name}")))
             .collect();
         let frames: usize = set.iter().map(|c| c.frames.len()).sum();
-        let mode = MODE[m];
+        let mode = amr_nb::Mode::ALL[m];
         #[cfg(codec_stages)]
         amr_nb::stages::take();
         let rust = best(|| {
@@ -150,13 +133,13 @@ fn decoder() {
             continue;
         }
         // Pre-built ETS frames so the C timing excludes Rust-side formatting.
-        let ets: Vec<Vec<[i16; common::MAX_SERIAL_SIZE + 2]>> = set
+        let ets: Vec<Vec<[i16; ETS_WORDS]>> = set
             .iter()
             .map(|c| {
                 c.frames
                     .iter()
                     .map(|f| {
-                        let mut e = [0i16; common::MAX_SERIAL_SIZE + 2];
+                        let mut e = [0i16; ETS_WORDS];
                         e[1..=common::MAX_SERIAL_SIZE].copy_from_slice(&f.bits);
                         e[common::MAX_SERIAL_SIZE + 1] = m as i16;
                         e
@@ -167,14 +150,12 @@ fn decoder() {
         let mut ets = ets;
         let c = best(|| {
             for frames in ets.iter_mut() {
-                let mut st = null_mut();
+                let mut dec = NbDecoder::new();
                 let mut pcm = [0i16; common::L_FRAME];
-                unsafe { GSMInitDecode(&mut st, null_mut()) };
                 for e in frames.iter_mut() {
-                    unsafe { AMRDecode(st, 0, e.as_mut_ptr().cast(), pcm.as_mut_ptr(), 0) };
+                    dec.decode_ets(e, &mut pcm);
                     black_box(&pcm);
                 }
-                unsafe { GSMDecodeFrameExit(&mut st) };
             }
         });
         row(name, rust, c, frames);
@@ -191,7 +172,11 @@ fn encoder() {
     stages_head("enc", &amr_nb::stages::NAMES_ENC);
     println!("encoder {:>9} {:>10} {:>8}", "rust µs", "c µs", "speedup");
     let (mut tr, mut tc, mut tn) = (0.0, 0.0, 0usize);
-    for (m, name) in MODES.iter().enumerate().filter(|(_, n)| wanted(n)) {
+    for (m, name) in common::MODE_NAMES
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| wanted(n))
+    {
         let inputs: Vec<&[[i16; common::L_FRAME]]> = cases
             .iter()
             .filter(|c| c.name.starts_with("nodtx/T") && c.name.ends_with(&format!("_{name}")))
@@ -204,7 +189,7 @@ fn encoder() {
             for input in &inputs {
                 let mut e = amr_nb::Encoder::new(amr_nb::Dtx::Off);
                 for pcm in input.iter() {
-                    black_box(e.encode(MODE[m], pcm));
+                    black_box(e.encode(amr_nb::Mode::ALL[m], pcm));
                 }
             }
         });
@@ -215,26 +200,13 @@ fn encoder() {
         }
         let c = best(|| {
             for input in &inputs {
-                let (mut enc, mut sid) = (null_mut(), null_mut());
-                let mut out = [0i16; common::MAX_SERIAL_SIZE + 2];
-                let mut ft = 0;
-                unsafe { AMREncodeInit(&mut enc, &mut sid, 0) };
+                let mut enc = NbEncoder::new(false);
+                let mut out = [0i16; ETS_WORDS];
                 for pcm in input.iter() {
                     let mut speech = *pcm; // C overwrites its input
-                    unsafe {
-                        AMREncode(
-                            enc,
-                            sid,
-                            m as i32,
-                            speech.as_mut_ptr(),
-                            out.as_mut_ptr().cast(),
-                            &mut ft,
-                            AMR_TX_ETS,
-                        )
-                    };
+                    enc.encode_ets(m as i32, &mut speech, &mut out);
                     black_box(&out);
                 }
-                unsafe { AMREncodeExit(&mut enc, &mut sid) };
             }
         });
         row(name, rust, c, frames);

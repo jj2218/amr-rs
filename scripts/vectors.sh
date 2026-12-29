@@ -13,41 +13,36 @@ source scripts/fetch.sh
 A=https://www.3gpp.org/ftp/Specs/archive/26_series
 DIR=.cache/3gpp
 
-fetch $A/26.074/26074-j00.zip e4d8771a807023738d7648e374913f0337c1c92e688bd5f4b572d44c5231e881 "$DIR/26074-j00.zip"
-# Outer zip holds one zip per test set; each set holds one zip per sub-suite.
-if [ ! -f "$DIR/.unpacked" ]; then
-  unzip -oq "$DIR/26074-j00.zip" -d "$DIR"
-  for set in NODTX DTX DTX2; do
-    mkdir -p "$DIR/${set,,}"
-    unzip -oq "$DIR/TS_AMR_h01_${set}.zip" -d "$DIR/${set,,}"
-    for inner in "$DIR/${set,,}"/*.zip; do unzip -oq "$inner" -d "$DIR/${set,,}"; done
+# `get DIR ZIP SHA UNPACK`: fetch ZIP (its spec's archive) into DIR, run UNPACK once per SHA.
+get() { fetch "$A/${2:0:2}.${2:2:3}/$2" "$3" "$1/$2" && unpack "$1/.unpacked" "$3" "$4"; }
+uz() { unzip -oq "$@"; }
+# NB vectors: the outer zip holds one zip per test set; each set holds one zip per sub-suite.
+nb() {
+  local set inner
+  uz "$DIR/26074-j00.zip" -d "$DIR"
+  for set in nodtx dtx dtx2; do
+    uz "$DIR/TS_AMR_h01_${set^^}.zip" -d "$DIR/$set"
+    for inner in "$DIR/$set"/*.zip; do uz "$inner" -d "$DIR/$set"; done
   done
-  touch "$DIR/.unpacked"
-fi
-
-REF=$DIR/ref26073
-fetch $A/26.073/26073-j00.zip 8e37c063f1aba04bd226d71595b09fa65804329d267b09f347b2eb94459046fa "$REF/26073-j00.zip"
-if [ ! -f "$REF/.unpacked" ]; then
-  unzip -oq "$REF/26073-j00.zip" -d "$REF"
-  unzip -oq "$REF/26073-i00_ANSI_C_source_code.zip" -d "$REF"
-  touch "$REF/.unpacked"
-fi
-
-WB=$DIR/ts26174
-fetch $A/26.174/26174-j00.zip bb2eb62db39263bdf047b41d4a3693ad3785b559c29e116043a2cb4f082d908d "$WB/26174-j00.zip"
-if [ ! -f "$WB/.unpacked" ]; then
-  unzip -oq "$WB/26174-j00.zip" -d "$WB"
-  unzip -oq "$WB/T.zip" -d "$WB"
-  unzip -oq "$WB/S.zip" -d "$WB/S"
-  touch "$WB/.unpacked"
-fi
-
-REFWB=$DIR/ref26173
-fetch $A/26.173/26173-j00.zip 738251c4fba4aee33f7af856752d3081a3f54b20d1b977c2e04096ce0bb9ce4c "$REFWB/26173-j00.zip"
-if [ ! -f "$REFWB/.unpacked" ]; then
-  unzip -oq "$REFWB/26173-j00.zip" -d "$REFWB"
-  unzip -oq "$REFWB/26173-i00_ANSI-C_source_code.zip" -d "$REFWB"
-  touch "$REFWB/.unpacked"
-fi
+}
+ref() {
+  uz "$DIR/ref26073/26073-j00.zip" -d "$DIR/ref26073"
+  uz "$DIR/ref26073/26073-i00_ANSI_C_source_code.zip" -d "$DIR/ref26073"
+}
+wb() {
+  uz "$DIR/ts26174/26174-j00.zip" -d "$DIR/ts26174"
+  uz "$DIR/ts26174/T.zip" -d "$DIR/ts26174"
+  uz "$DIR/ts26174/S.zip" -d "$DIR/ts26174/S"
+}
+refwb() {
+  uz "$DIR/ref26173/26173-j00.zip" -d "$DIR/ref26173"
+  uz "$DIR/ref26173/26173-i00_ANSI-C_source_code.zip" -d "$DIR/ref26173"
+}
+get "$DIR" 26074-j00.zip e4d8771a807023738d7648e374913f0337c1c92e688bd5f4b572d44c5231e881 nb
+get "$DIR/ref26073" 26073-j00.zip \
+  8e37c063f1aba04bd226d71595b09fa65804329d267b09f347b2eb94459046fa ref
+get "$DIR/ts26174" 26174-j00.zip bb2eb62db39263bdf047b41d4a3693ad3785b559c29e116043a2cb4f082d908d wb
+get "$DIR/ref26173" 26173-j00.zip \
+  738251c4fba4aee33f7af856752d3081a3f54b20d1b977c2e04096ce0bb9ce4c refwb
 
 echo "vectors: ok ($DIR: nodtx, dtx, dtx2, ref26073; ts26174, ref26173; sha256 verified)"

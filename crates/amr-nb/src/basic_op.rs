@@ -245,7 +245,7 @@ pub fn l_msu(l_var3: i32, var1: i16, var2: i16, ov: &mut Flag) -> i32 {
 
 /// `L_shl`, as TS 26.073 (a negative count is `L_shr`; above 31 saturates). Never sets `ov`.
 #[inline(always)]
-pub fn l_shl(l_var1: i32, var2: i16, _ov: &mut Flag) -> i32 {
+pub fn l_shl(l_var1: i32, var2: i16) -> i32 {
     if var2 > 31 {
         if l_var1 == 0 {
             0
@@ -267,21 +267,21 @@ pub fn l_shl(l_var1: i32, var2: i16, _ov: &mut Flag) -> i32 {
 /// `L_shr`, as TS 26.073 (31 or more gives the sign; a negative count is `L_shl`). Never sets
 /// `ov`.
 #[inline(always)]
-pub fn l_shr(l_var1: i32, var2: i16, ov: &mut Flag) -> i32 {
+pub fn l_shr(l_var1: i32, var2: i16) -> i32 {
     if var2 >= 0 {
         l_var1 >> var2.min(31)
     } else {
-        l_shl(l_var1, -(var2.max(-32)), ov)
+        l_shl(l_var1, -(var2.max(-32)))
     }
 }
 
 /// `L_shr_r`
 #[inline(always)]
-pub fn l_shr_r(l_var1: i32, var2: i16, ov: &mut Flag) -> i32 {
+pub fn l_shr_r(l_var1: i32, var2: i16) -> i32 {
     if var2 > 31 {
         return 0;
     }
-    let mut r = l_shr(l_var1, var2, ov);
+    let mut r = l_shr(l_var1, var2);
     if var2 > 0 && (l_var1 & (1i32 << (var2 - 1))) != 0 {
         r = r.wrapping_add(1);
     }
@@ -364,7 +364,7 @@ pub fn extract_h(l_var1: i32) -> i16 {
 
 /// `L_Extract`: returns `(hi, lo)`.
 #[inline(always)]
-pub fn l_extract(l_var: i32, _ov: &mut Flag) -> (i16, i16) {
+pub fn l_extract(l_var: i32) -> (i16, i16) {
     let temp = l_var >> 16;
     (temp as i16, ((l_var >> 1) - (temp << 15)) as i16)
 }
@@ -377,7 +377,7 @@ pub fn l_comp(hi: i16, lo: i16, ov: &mut Flag) -> i32 {
 
 /// `Mpy_32`. Never sets `ov`.
 #[inline(always)]
-pub fn mpy_32(hi1: i16, lo1: i16, hi2: i16, lo2: i16, _ov: &mut Flag) -> i32 {
+pub fn mpy_32(hi1: i16, lo1: i16, hi2: i16, lo2: i16) -> i32 {
     let mut lp = hi1 as i32 * hi2 as i32;
     lp = if lp != 0x4000_0000 { lp << 1 } else { MAX_32 };
     let sat_add = |a: i32, p32: i32| -> i32 {
@@ -412,6 +412,26 @@ pub fn mpy_32_16(hi: i16, lo: i16, var2: i16, ov: &mut Flag) -> i32 {
     }
 }
 
+/// `L_abs` (opencore's branch-free variant: `L_abs(MIN_32) == MAX_32`).
+#[inline(always)]
+pub fn l_abs(x: i32) -> i32 {
+    let y = x.wrapping_sub((x < 0) as i32);
+    y ^ (y >> 31)
+}
+
+/// `Div_32`: `L_num / (denom_hi, denom_lo)`, both positive, `L_num < denom`.
+pub fn div_32(l_num: i32, denom_hi: i16, denom_lo: i16, ov: &mut Flag) -> i32 {
+    let approx = div_s(0x3fff, denom_hi);
+    let mut result = mpy_32_16(denom_hi, denom_lo, approx, ov);
+    result = 0x7fff_ffff - result;
+    let (hi, lo) = l_extract(result);
+    result = mpy_32_16(hi, lo, approx, ov);
+    let (hi, lo) = l_extract(result);
+    let (n_hi, n_lo) = l_extract(l_num);
+    result = mpy_32(n_hi, n_lo, hi, lo);
+    l_shl(result, 2)
+}
+
 /// `Mac_32`
 #[inline(always)]
 pub fn mac_32(l_var3: i32, hi1: i16, lo1: i16, hi2: i16, lo2: i16, ov: &mut Flag) -> i32 {
@@ -431,13 +451,12 @@ pub fn mac_32_16(l_var3: i32, hi: i16, lo: i16, var2: i16, ov: &mut Flag) -> i32
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_ref {
     //! Differential tests against the TS 26.073 reference (`ref26073-sys`); opencore only where
     //! the reference has no counterpart (`div_s` out of contract: the reference aborts).
     use super::*;
     use crate::testutil::{N, Rng};
-    use opencore_sys as _;
     use ref26073_sys::{clear_overflow, lock, overflow};
 
     // opencore, for `div_s` outside its contract
@@ -495,9 +514,30 @@ mod vs_ref {
     op2!(l_mult_vs_ref, l_mult, ref_L_mult, i16, i16, true);
     op2!(l_add_vs_ref, l_add, ref_L_add, i32, i32, true);
     op2!(l_sub_vs_ref, l_sub, ref_L_sub, i32, i32, true);
-    op2!(l_shl_vs_ref, l_shl, ref_L_shl, i32, shift, false);
-    op2!(l_shr_vs_ref, l_shr, ref_L_shr, i32, shift, false);
-    op2!(l_shr_r_vs_ref, l_shr_r, ref_L_shr_r, i32, shift, false);
+    op2!(
+        l_shl_vs_ref,
+        |a, b, _: &mut Flag| l_shl(a, b),
+        ref_L_shl,
+        i32,
+        shift,
+        false
+    );
+    op2!(
+        l_shr_vs_ref,
+        |a, b, _: &mut Flag| l_shr(a, b),
+        ref_L_shr,
+        i32,
+        shift,
+        false
+    );
+    op2!(
+        l_shr_r_vs_ref,
+        |a, b, _: &mut Flag| l_shr_r(a, b),
+        ref_L_shr_r,
+        i32,
+        shift,
+        false
+    );
     op2!(l_comp_vs_ref, l_comp, ref_L_Comp, i16, i16, false);
 
     #[test]
@@ -644,10 +684,9 @@ mod vs_ref {
     fn extract_vs_ref() {
         diff("extract", |g| {
             let l = g.i32();
-            let mut o = false;
             let (mut hi, mut lo) = (0, 0);
             unsafe { ref_L_Extract(l, &mut hi, &mut lo) };
-            (l_extract(l, &mut o), (hi, lo), format!("{l}"))
+            (l_extract(l), (hi, lo), format!("{l}"))
         });
     }
 
@@ -661,9 +700,9 @@ mod vs_ref {
                 g.i16(),
                 g.i16() & 0x7fff,
             );
-            let (mut o1, mut o2, mut o3, mut o4) = (false, false, false, false);
+            let (mut o2, mut o3, mut o4) = (false, false, false);
             let r = (
-                mpy_32(a, b, c, d, &mut o1),
+                mpy_32(a, b, c, d),
                 mpy_32_16(a, b, c, &mut o2),
                 o2,
                 mac_32(x, a, b, c, d, &mut o3),
@@ -676,7 +715,6 @@ mod vs_ref {
             let (mc, q3) = rf(|| unsafe { ref_Mac_32(x, a, b, c, d) });
             let (mc16, q4) = rf(|| unsafe { ref_Mac_32_16(x, a, b, c) });
             let cc = (m, m16, q2, mc, q3, mc16, q4);
-            let _ = o1;
             (r, cc, format!("{x}, {a}, {b}, {c}, {d}"))
         });
     }

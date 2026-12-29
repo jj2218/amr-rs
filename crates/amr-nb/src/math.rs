@@ -1,11 +1,12 @@
 //! Fixed-point math helpers: `Inv_sqrt`, `Log2`, `Log2_norm`, `Pow2`, `sqrt_l_exp`.
-//! Bit-exact ports of opencore-amr 0.1.6 (Apache-2.0) `common/src/{inv_sqrt,log2,log2_norm,pow2,sqrt_l}.cpp`.
+//! Bit-exact ports of opencore-amr 0.1.6 (Apache-2.0)
+//! `common/src/{inv_sqrt,log2,log2_norm,pow2,sqrt_l}.cpp`.
 
 use crate::basic_op::{Flag, l_msu, l_mult, l_shl, l_shr_r, norm_l};
 use crate::tables::{INV_SQRT_TBL, LOG2_TBL, POW2_TBL, SQRT_L_TBL};
 
 /// `Inv_sqrt`: 1/sqrt(L_x), L_x > 0, result in Q30-ish as per the C code.
-pub(crate) fn inv_sqrt(l_x: i32, _ov: &mut Flag) -> i32 {
+pub(crate) fn inv_sqrt(l_x: i32) -> i32 {
     if l_x <= 0 {
         return 0x3fff_ffff;
     }
@@ -43,7 +44,7 @@ pub(crate) fn log2_norm(l_x: i32, exp: i16) -> (i16, i16) {
 }
 
 /// `Log2`: returns `(exponent, fraction)`.
-pub(crate) fn log2(l_x: i32, _ov: &mut Flag) -> (i16, i16) {
+pub(crate) fn log2(l_x: i32) -> (i16, i16) {
     let exp = norm_l(l_x);
     log2_norm(l_x.wrapping_shl(exp as u32), exp)
 }
@@ -56,7 +57,7 @@ pub(crate) fn pow2(exponent: i16, fraction: i16, ov: &mut Flag) -> i32 {
     x = (POW2_TBL[i] as i32) << 16;
     let tmp = POW2_TBL[i].wrapping_sub(POW2_TBL[i + 1]);
     x = l_msu(x, tmp, a, ov);
-    l_shr_r(x, 30i16.wrapping_sub(exponent), ov)
+    l_shr_r(x, 30i16.wrapping_sub(exponent))
 }
 
 /// `sqrt_l_exp`: returns `(sqrt, exp)`.
@@ -65,7 +66,7 @@ pub(crate) fn sqrt_l_exp(l_x: i32, ov: &mut Flag) -> (i32, i16) {
         return (0, 0);
     }
     let e = norm_l(l_x) & !1;
-    let mut x = l_shl(l_x, e, ov);
+    let mut x = l_shl(l_x, e);
     x >>= 10;
     let mut i = ((x >> 15) as i16) & 63;
     let a = (x as i16) & 0x7fff;
@@ -80,7 +81,7 @@ pub(crate) fn sqrt_l_exp(l_x: i32, ov: &mut Flag) -> (i32, i16) {
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_ref {
     use super::*;
     use crate::testutil::{N, Rng};
@@ -119,16 +120,16 @@ mod vs_ref {
             } else {
                 (g.i32() & 0x7fff_ffff).max(1)
             };
-            let (mut o1, mut c1) = (false, 0);
+            let mut c1 = 0;
             assert_eq!(
-                inv_sqrt(x, &mut o1),
+                inv_sqrt(x),
                 unsafe { Inv_sqrt(x, &mut c1) },
                 "Inv_sqrt({x})"
             );
 
             let (mut e, mut f, mut c) = (0, 0, 0);
             unsafe { Log2(x, &mut e, &mut f, &mut c) };
-            assert_eq!(log2(x, &mut o1), (e, f), "Log2({x})");
+            assert_eq!(log2(x), (e, f), "Log2({x})");
 
             let n = norm_l(x);
             let xn = x.wrapping_shl(n as u32);

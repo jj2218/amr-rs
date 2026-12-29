@@ -1,6 +1,10 @@
 //! Differential tests of `gain_q` against the TS 26.073 reference (`ref26073-sys`;
 //! helpers in `encoder::vs_ref`).
-#![allow(unsafe_code, clippy::too_many_arguments)]
+#![allow(
+    unsafe_code,
+    clippy::undocumented_unsafe_blocks,
+    clippy::too_many_arguments
+)]
 
 use crate::basic_op::Flag;
 use crate::cnst::{CodecMode, L_SUBFR};
@@ -10,16 +14,14 @@ use crate::encoder::gain_q::{
 };
 use crate::encoder::gain_q::{g_code, q_gain_code};
 use crate::encoder::vs_ref::CFlag;
-use crate::encoder::vs_ref::CommonAmrTbls;
 use crate::encoder::vs_ref::refc::*;
-use crate::encoder::vs_ref::tables;
 use crate::encoder::vs_ref::*;
 use crate::gains::GcPredState;
 use crate::testutil::{N, Rng};
 use ref26073_sys::lock;
 
 #[test]
-fn g_code_matches_ref() {
+fn g_code_vs_ref() {
     let _l = lock();
     let mut g = Rng::new(1);
     for _ in 0..N {
@@ -51,7 +53,6 @@ unsafe fn c_qua_gain(
     gc: *mut i16,
     q1: *mut i16,
     q2: *mut i16,
-    _t: *mut crate::encoder::vs_ref::CommonAmrTbls,
     o: *mut CFlag,
 ) -> i16 {
     unsafe {
@@ -188,7 +189,7 @@ pub(crate) fn qua_gain_rust(x: &GainIn) -> [i16; 5] {
     [i, gp, gc, q1, q2]
 }
 
-pub(crate) fn qua_gain_c(x: &GainIn, t: &mut CommonAmrTbls) -> [i16; 5] {
+pub(crate) fn qua_gain_c(x: &GainIn) -> [i16; 5] {
     let (mut gp, mut gc, mut q1, mut q2, mut o) = (0, 0, 0, 0, 0);
     let (mut frac, mut exp) = (x.frac, x.exp);
     let i = unsafe {
@@ -203,7 +204,6 @@ pub(crate) fn qua_gain_c(x: &GainIn, t: &mut CommonAmrTbls) -> [i16; 5] {
             &mut gc,
             &mut q1,
             &mut q2,
-            t,
             &mut o,
         )
     };
@@ -212,7 +212,7 @@ pub(crate) fn qua_gain_c(x: &GainIn, t: &mut CommonAmrTbls) -> [i16; 5] {
 }
 
 #[test]
-fn q_gain_code_matches_ref() {
+fn q_gain_code_vs_ref() {
     let _l = lock();
     let mut g = Rng::new(2);
     for _ in 0..N {
@@ -237,14 +237,13 @@ fn q_gain_code_matches_ref() {
 }
 
 #[test]
-fn qua_gain_matches_c() {
+fn qua_gain_vs_ref() {
     let mut g = Rng::new(24);
-    let mut t = tables();
     for _ in 0..N {
         let x = gain_in(&mut g);
         assert_eq!(
             qua_gain_rust(&x),
-            qua_gain_c(&x, &mut t),
+            qua_gain_c(&x),
             "{:?} {:?}",
             x.frac,
             x.exp
@@ -256,7 +255,7 @@ fn qua_gain_matches_c() {
 /// inputs (incl. the extreme-exponent class: wrapping sums), random predictor state and
 /// target energies, MR475-like innovations. Ties: equal distances in the wild class.
 #[test]
-fn mr475_gain_quant_matches_c() {
+fn mr475_gain_quant_vs_ref() {
     let mut g = Rng::new(27);
     let (mut ties, mut negative) = (0, 0);
     for n in 0..N {
@@ -372,7 +371,7 @@ fn mr475_gain_quant_matches_c() {
 /// runs), a tie class (zero codebook-gain coefficients: per candidate all 32 distances
 /// equal, the first wins), random adaptation state, residual, excitation and innovation.
 #[test]
-fn mr795_gain_quant_matches_ref() {
+fn mr795_gain_quant_vs_ref() {
     let _l = ref26073_sys::lock();
     let mut g = Rng::new(29);
     let (mut ties, mut sat, mut unfilt) = (0, 0, 0);
@@ -489,7 +488,7 @@ fn mr795_gain_quant_matches_ref() {
 /// C, all modes (MR475/MR795 also give the codebook gain): speech-like vectors, and
 /// full-scale `xn`/`y1` against large `y2` (the bound fails, chains saturate: the flag).
 #[test]
-fn calc_filt_energies_matches_c() {
+fn calc_filt_energies_vs_ref() {
     let mut g = Rng::new(32);
     let mut sat = 0;
     for n in 0..N {

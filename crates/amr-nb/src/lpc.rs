@@ -41,7 +41,7 @@ pub(crate) fn lsf_lsp(lsf: &[i16], lsp: &mut [i16], m: usize, ov: &mut Flag) {
         let ind = (lsf[i] >> 8) as usize;
         let offset = lsf[i] & 0x00ff;
         let l_tmp = l_mult(sub(TABLE[ind + 1], TABLE[ind], ov), offset, ov);
-        lsp[i] = add(TABLE[ind], l_shr(l_tmp, 9, ov) as i16, ov);
+        lsp[i] = add(TABLE[ind], l_shr(l_tmp, 9) as i16, ov);
     }
 }
 
@@ -54,7 +54,7 @@ pub(crate) fn lsp_lsf(lsp: &[i16], lsf: &mut [i16], m: usize, ov: &mut Flag) {
             ind -= 1;
         }
         let l_tmp = l_mult(sub(lsp[i], TABLE[ind], ov), SLOPE[ind], ov);
-        let v = round(l_shl(l_tmp, 3, ov), ov);
+        let v = round(l_shl(l_tmp, 3), ov);
         lsf[i] = add(v, shl((ind) as i16, 8, ov), ov);
     }
 }
@@ -126,8 +126,8 @@ fn get_lsp_pol_exact(lsp: &[i16], f: &mut [i32; 6], ov: &mut Flag) {
     for i in 2..=5usize {
         f[fi] = f[fi - 2];
         for _ in 1..i {
-            let (hi, lo) = l_extract(f[fi - 1], ov);
-            let t0 = l_shl(mpy_32_16(hi, lo, lsp[l], ov), 1, ov);
+            let (hi, lo) = l_extract(f[fi - 1]);
+            let t0 = l_shl(mpy_32_16(hi, lo, lsp[l], ov), 1);
             f[fi] = l_add(f[fi], f[fi - 2], ov);
             f[fi] = l_sub(f[fi], t0, ov);
             fi -= 1;
@@ -151,8 +151,8 @@ pub(crate) fn lsp_az(lsp: &[i16], a: &mut [i16], ov: &mut Flag) {
     a[0] = 4096;
     let mut j = 10usize;
     for i in 1..=5usize {
-        a[i] = l_shr_r(l_add(f1[i], f2[i], ov), 13, ov) as i16;
-        a[j] = l_shr_r(l_sub(f1[i], f2[i], ov), 13, ov) as i16;
+        a[i] = l_shr_r(l_add(f1[i], f2[i], ov), 13) as i16;
+        a[j] = l_shr_r(l_sub(f1[i], f2[i], ov), 13) as i16;
         j -= 1;
     }
 }
@@ -515,17 +515,10 @@ pub(crate) fn lsp_avg(st: &mut LspAvgState, lsp: &[i16], ov: &mut Flag) {
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_ref {
     use super::*;
     use crate::testutil::{N, Rng};
-    use opencore_sys as _;
-    use std::ffi::c_void;
-
-    #[repr(C)]
-    struct CommonAmrTbls {
-        ptrs: [*const c_void; 34],
-    }
 
     #[repr(C)]
     #[derive(Default)]
@@ -542,9 +535,8 @@ mod vs_ref {
 
     // The TS 26.073 reference, in the shape of the opencore functions these tests were written
     // against (`o`/`f`: its overflow flag; table and mean arguments unused: the reference has
-    // its own). opencore only for the table set the tests pass around. The reference's flag is
-    // global and sticky, so the asserts compare values and state only.
-    use opencore_sys::get_const_tbls;
+    // its own). The reference's flag is global and sticky, so the asserts compare values and
+    // state only.
     use ref26073_sys::with_ref;
     use ref26073_sys::{
         ref_D_plsf_3, ref_D_plsf_5, ref_D_plsf_reset, ref_Init_D_plsf_3, ref_Int_lpc_1and3,
@@ -601,11 +593,11 @@ mod vs_ref {
         unsafe { with_ref(f, || ref_Int_lsf(o, n, i_subfr, out)) }
     }
     #[allow(non_snake_case)]
-    unsafe fn D_plsf_reset(st: *mut CDPlsfState, _mean_lsf_5: *const i16) -> i16 {
+    unsafe fn D_plsf_reset(st: *mut CDPlsfState) -> i16 {
         (unsafe { with_ref(NO, || ref_D_plsf_reset(st.cast())) }) as i16
     }
     #[allow(non_snake_case)]
-    unsafe fn Init_D_plsf_3(st: *mut CDPlsfState, index: i16, _past_rq_init: *const i16) {
+    unsafe fn Init_D_plsf_3(st: *mut CDPlsfState, index: i16) {
         unsafe { with_ref(NO, || ref_Init_D_plsf_3(st.cast(), index)) }
     }
     #[allow(non_snake_case)]
@@ -614,7 +606,6 @@ mod vs_ref {
         mode: i32,
         bfi: i16,
         indice: *const i16,
-        _t: *mut CommonAmrTbls,
         lsp1_q: *mut i16,
         o: *mut i32,
     ) {
@@ -625,42 +616,18 @@ mod vs_ref {
         st: *mut CDPlsfState,
         bfi: i16,
         indice: *const i16,
-        _t: *mut CommonAmrTbls,
         lsp1_q: *mut i16,
         lsp2_q: *mut i16,
         o: *mut i32,
     ) {
         unsafe { with_ref(o, || ref_D_plsf_5(st.cast(), bfi, indice, lsp1_q, lsp2_q)) };
     }
-    unsafe fn lsp_avg_reset(st: *mut CLspAvgState, _mean_lsf_5: *const i16) -> i16 {
+    unsafe fn lsp_avg_reset(st: *mut CLspAvgState) -> i16 {
         (unsafe { with_ref(NO, || ref_lsp_avg_reset(st.cast())) }) as i16
     }
     unsafe fn c_lsp_avg(st: *mut CLspAvgState, lsp: *const i16, o: *mut i32) {
         unsafe { with_ref(o, || ref_lsp_avg(st.cast(), lsp)) }
     }
-
-    const MEAN_LSF_5_IDX: usize = 12;
-    const PAST_RQ_INIT_IDX: usize = 15;
-
-    fn tbls() -> CommonAmrTbls {
-        let mut t = CommonAmrTbls {
-            ptrs: [std::ptr::null(); 34],
-        };
-        unsafe { get_const_tbls((&raw mut t).cast()) };
-        t
-    }
-
-    const MODES: [CodecMode; 9] = [
-        CodecMode::MR475,
-        CodecMode::MR515,
-        CodecMode::MR59,
-        CodecMode::MR67,
-        CodecMode::MR74,
-        CodecMode::MR795,
-        CodecMode::MR102,
-        CodecMode::MR122,
-        CodecMode::MRDTX,
-    ];
 
     /// Random LSF vector in the `Lsf_lsp` domain (0..=16383); sorted (realistic) or not.
     fn rand_lsf(g: &mut Rng) -> [i16; M] {
@@ -823,7 +790,6 @@ mod vs_ref {
 
     #[test]
     fn lpc_d_plsf_reset_init_vs_ref() {
-        let t = tbls();
         let mut g = Rng::new(6);
         for _ in 0..10_000 {
             let mut r = DPlsfState::default();
@@ -835,12 +801,12 @@ mod vs_ref {
             };
             if g.u64().is_multiple_of(2) {
                 r.reset();
-                let ret = unsafe { D_plsf_reset(&mut c, t.ptrs[MEAN_LSF_5_IDX].cast()) };
+                let ret = unsafe { D_plsf_reset(&mut c) };
                 assert_eq!(ret, 0);
             } else {
                 let index = (g.u64() % 8) as i16;
                 init_d_plsf_3(&mut r, index);
-                unsafe { Init_D_plsf_3(&mut c, index, t.ptrs[PAST_RQ_INIT_IDX].cast()) };
+                unsafe { Init_D_plsf_3(&mut c, index) };
             }
             assert!(same_state(&r, &c), "D_plsf_reset/Init_D_plsf_3");
         }
@@ -848,24 +814,23 @@ mod vs_ref {
 
     #[test]
     fn lpc_d_plsf_3_vs_ref() {
-        let mut t = tbls();
         let mut g = Rng::new(7);
         let mut seen = [[0usize; 2]; 9];
         for seq in 0..200 {
             let mut r = DPlsfState::default();
             let mut c = CDPlsfState::default();
             r.reset();
-            unsafe { D_plsf_reset(&mut c, t.ptrs[MEAN_LSF_5_IDX].cast()) };
+            unsafe { D_plsf_reset(&mut c) };
             if seq % 2 == 1 {
                 let index = (g.u64() % 8) as i16;
                 init_d_plsf_3(&mut r, index);
-                unsafe { Init_D_plsf_3(&mut c, index, t.ptrs[PAST_RQ_INIT_IDX].cast()) };
+                unsafe { Init_D_plsf_3(&mut c, index) };
             }
             // A sticky mode per sequence for some runs, random switching for others.
-            let sticky = MODES[(g.u64() % 9) as usize];
+            let sticky = CodecMode::ALL[(g.u64() % 9) as usize];
             for call in 0..1000 {
                 let mode = if seq % 3 == 0 {
-                    MODES[(g.u64() % 9) as usize]
+                    CodecMode::ALL[(g.u64() % 9) as usize]
                 } else {
                     sticky
                 };
@@ -888,7 +853,6 @@ mod vs_ref {
                         mode as i32,
                         bfi,
                         indice.as_ptr(),
-                        &mut t,
                         cl.as_mut_ptr(),
                         &mut co,
                     )
@@ -910,13 +874,12 @@ mod vs_ref {
 
     #[test]
     fn lpc_d_plsf_5_vs_ref() {
-        let mut t = tbls();
         let mut g = Rng::new(8);
         for seq in 0..200 {
             let mut r = DPlsfState::default();
             let mut c = CDPlsfState::default();
             r.reset();
-            unsafe { D_plsf_reset(&mut c, t.ptrs[MEAN_LSF_5_IDX].cast()) };
+            unsafe { D_plsf_reset(&mut c) };
             for call in 0..1000 {
                 let bfi = i16::from(g.u64().is_multiple_of(5) || (call / 50) % 7 == 3);
                 // Field ranges: dico1 128, dico2 256, dico3 256 (+ sign bit), dico4 256, dico5 64.
@@ -935,7 +898,6 @@ mod vs_ref {
                         &mut c,
                         bfi,
                         indice.as_ptr(),
-                        &mut t,
                         c1.as_mut_ptr(),
                         c2.as_mut_ptr(),
                         &mut co,
@@ -953,7 +915,6 @@ mod vs_ref {
 
     #[test]
     fn lpc_lsp_avg_vs_ref() {
-        let t = tbls();
         let mut g = Rng::new(9);
         for seq in 0..200 {
             let mut r = LspAvgState::default();
@@ -964,7 +925,7 @@ mod vs_ref {
                 c.lsp_mean_save = r.lsp_mean_save;
             }
             r.reset();
-            let ret = unsafe { lsp_avg_reset(&mut c, t.ptrs[MEAN_LSF_5_IDX].cast()) };
+            let ret = unsafe { lsp_avg_reset(&mut c) };
             assert_eq!(ret, 0);
             assert_eq!(r.lsp_mean_save, c.lsp_mean_save, "lsp_avg_reset");
             for call in 0..1000 {

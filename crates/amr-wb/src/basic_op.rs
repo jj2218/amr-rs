@@ -128,9 +128,10 @@ pub(crate) fn amr_wb_shl1_round(a: i32) -> i16 {
     amr_wb_round(shl_int32(a, 1))
 }
 
-/// `(hi, lo)` double precision times 16 bits (wrapping, as the C).
+/// `(hi, lo)` double precision times 16 bits, wrapping as opencore's `mul_32by16` (where it
+/// matches TS 26.173; the saturating form is [`mpy_dpf_32_16`]).
 #[inline(always)]
-pub(crate) fn mul_32by16(hi: i16, lo: i16, n: i16) -> i32 {
+pub(crate) fn mpy_dpf_32_16_wrapping(hi: i16, lo: i16, n: i16) -> i32 {
     ((hi as i32 * n as i32).wrapping_add((lo as i32 * n as i32) >> 15)).wrapping_shl(1)
 }
 
@@ -328,6 +329,12 @@ pub(crate) fn int32_to_dpf(x: i32) -> (i16, i16) {
 #[inline(always)]
 pub(crate) fn mpy_32_16(x: i32, n: i16) -> i32 {
     let (hi, lo) = int32_to_dpf(x);
+    mpy_dpf_32_16(hi, lo, n)
+}
+
+/// `Mpy_32_16(hi, lo, n)`: double precision `(hi, lo)` times 16 bits, saturating (TS 26.173).
+#[inline(always)]
+pub(crate) fn mpy_dpf_32_16(hi: i16, lo: i16, n: i16) -> i32 {
     mac_16by16_to_int32(mul_16by16_to_int32(hi, n), mult_int16(lo, n), 1)
 }
 

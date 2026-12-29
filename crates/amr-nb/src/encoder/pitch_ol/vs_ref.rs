@@ -1,6 +1,10 @@
 //! Differential tests of `pitch_ol` against the TS 26.073 reference (`ref26073-sys`;
 //! helpers in `encoder::vs_ref`).
-#![allow(unsafe_code, clippy::too_many_arguments)]
+#![allow(
+    unsafe_code,
+    clippy::undocumented_unsafe_blocks,
+    clippy::too_many_arguments
+)]
 
 use crate::cnst::{CodecMode, L_FRAME, PIT_MAX};
 use crate::encoder::pitch_ol::comp_corr;
@@ -14,7 +18,7 @@ use std::ffi::c_void;
 
 /// Pitch_ol with and without DTX (the VAD1 hooks: tone detection, complex detection).
 #[test]
-fn pitch_ol_matches_c() {
+fn pitch_ol_vs_ref() {
     let mut g = Rng::new(6);
     let mut sig = Gen::new(6);
     let (mut rv, mut cv) = (Vad::One(VadState::default()), VadState::default());
@@ -109,7 +113,7 @@ pub(crate) fn c_comp_corr_at(
 }
 
 #[test]
-fn comp_corr_matches_c() {
+fn comp_corr_vs_opencore() {
     let mut g = Rng::new(23);
     for _ in 0..N / 10 {
         let mut sig = pitch_signal(&mut g);

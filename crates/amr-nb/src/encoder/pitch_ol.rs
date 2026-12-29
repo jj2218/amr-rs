@@ -6,13 +6,12 @@
 //!
 //! Signals are passed as slices that start `PIT_MAX` samples before the C's `signal[0]`.
 
-use super::lpc::l_abs;
 use super::vad::{
     Vad, vad_complex_detection_update, vad_tone_detection, vad_tone_detection_update,
 };
 use crate::basic_op::{
-    Flag, MAX_16, MAX_32, MIN_16, MIN_32, div_s, l_add, l_mac, l_mac_dot, l_mac_energy, l_msu,
-    l_shl, l_shr, l_sub, mpy_32, negate, norm_l, round, shl, shr, sub,
+    Flag, MAX_16, MAX_32, MIN_16, MIN_32, div_s, l_abs, l_add, l_extract, l_mac, l_mac_dot,
+    l_mac_energy, l_msu, l_shl, l_shr, l_sub, mpy_32, negate, norm_l, round, shl, shr, sub,
 };
 use crate::cnst::{CodecMode, L_FRAME, PIT_MAX};
 use crate::gains::gmed_n;
@@ -28,12 +27,6 @@ const SIG_LEN: usize = PIT_MAX + L_FRAME;
 
 /// Correlations indexed by lag (the C's `corr[-lag]`).
 pub(crate) type Corr = [i32; PIT_MAX + 1];
-
-#[inline(always)]
-pub(super) fn split(x: i32) -> (i16, i16) {
-    let hi = (x >> 16) as i16;
-    (hi, ((x >> 1) - ((hi as i32) << 15)) as i16)
-}
 
 /// `comp_corr`: `corr[lag] = 2 * sum(s[n] * s[n - lag])` for `lag_min..=lag_max` (in groups of
 /// four lags, so a few lags below `lag_min` may be written too). `s[PIT_MAX]` is `scal_sig[0]`.
@@ -136,15 +129,15 @@ pub(super) fn lag_max(
     if dtx && let Vad::One(v) = vad {
         vad_tone_detection(v, max, t0, ov);
     }
-    t0 = inv_sqrt(t0, ov);
+    t0 = inv_sqrt(t0);
     if scal_flag {
         t0 = if t0 > 0x3fff_ffff { MAX_32 } else { t0 << 1 };
     }
-    let (max_h, max_l) = split(max);
-    let (ener_h, ener_l) = split(t0);
-    t0 = mpy_32(max_h, max_l, ener_h, ener_l, ov);
+    let (max_h, max_l) = l_extract(max);
+    let (ener_h, ener_l) = l_extract(t0);
+    t0 = mpy_32(max_h, max_l, ener_h, ener_l);
     *cor_max = if scal_flag {
-        t0 = l_shr(t0, scal_fac, ov);
+        t0 = l_shr(t0, scal_fac);
         if t0 > 0xffff {
             MAX_16
         } else if t0 < -0x10000 {
@@ -260,7 +253,7 @@ pub(super) fn hp_max(
 ) {
     let mut max = MIN_32;
     for i in (lag_min + 1..lag_max).rev() {
-        let t0 = l_shl(corr[i], 1, ov);
+        let t0 = l_shl(corr[i], 1);
         let l_temp = l_sub(t0, corr[i + 1], ov);
         let t0 = l_abs(l_sub(l_temp, corr[i - 1], ov));
         if t0 >= max {
@@ -275,13 +268,13 @@ pub(super) fn hp_max(
     for n in 0..l_frame {
         t1 = l_mac(t1, s[PIT_MAX + n], s[PIT_MAX + n - 1], ov);
     }
-    let l_temp = l_shl(t0, 1, ov);
-    let t1 = l_shl(t1, 1, ov);
+    let l_temp = l_shl(t0, 1);
+    let t1 = l_shl(t1, 1);
     let t0 = l_abs(l_sub(l_temp, t1, ov));
     let shift1 = norm_l(max) - 1;
-    let max16 = (l_shl(max, shift1, ov) >> 16) as i16;
+    let max16 = (l_shl(max, shift1) >> 16) as i16;
     let shift2 = norm_l(t0);
-    let t016 = (l_shl(t0, shift2, ov) >> 16) as i16;
+    let t016 = (l_shl(t0, shift2) >> 16) as i16;
     let cor_max = if t016 != 0 { div_s(max16, t016) } else { 0 };
     let shift = shift1 - shift2;
     *cor_hp_max = if shift >= 0 {

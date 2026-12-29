@@ -319,7 +319,8 @@ pub(crate) fn gp_clip_test_gain_pit(ser_size: i16, gain_pit: i16, mem: &mut [i16
 fn norm_lags_matches_portable() {
     let mut r = crate::testutil::Rng::new(41);
     let mut depth = [0usize; 2];
-    for n in 0..40_000u64 {
+    let cases = crate::testutil::cases(40_000);
+    for n in 0..cases as u64 {
         let sh = 3 + (r.u64() % 5) as u32;
         let xn: [i16; L_SUBFR] = std::array::from_fn(|_| r.i16());
         let mut h: [i16; L_SUBFR] = std::array::from_fn(|j| r.i16() >> (2 + j.min(12) as u32));
@@ -366,7 +367,7 @@ fn norm_lags_matches_portable() {
         depth[(da == len) as usize] += 1;
     }
     // both outcomes are common: early exits and full runs
-    assert!(depth[0] > 4000 && depth[1] > 4000, "{depth:?}");
+    assert!(depth[0] > cases / 10 && depth[1] > cases / 10, "{depth:?}");
 }
 
 #[cfg(all(test, oracle))]
@@ -375,7 +376,8 @@ mod vs_ref {
     use super::*;
     use crate::cnst::{NBBITS_12K, NBBITS_24K, PIT_FR1_8B, PIT_FR1_9B, PIT_FR2, PIT_MAX};
     use crate::encoder::filters::vs_ref::signal;
-    use crate::testutil::{Rng, with_ref};
+    use crate::testutil::Rng;
+    use ref26173_sys::with_ref;
 
     use ref26173_sys::{
         refwb_G_pitch, refwb_Gp_clip, refwb_Gp_clip_test_gain_pit, refwb_Gp_clip_test_isf,

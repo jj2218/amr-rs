@@ -69,3 +69,15 @@ fn pulse_trains_near_pit_max_encode_in_every_mode() {
         }
     }
 }
+
+/// The public types move and share across threads and need no pinning: losing an auto trait
+/// (a `Rc` or raw pointer inside) would break users, so it fails here first.
+#[test]
+fn public_types_are_send_sync_unpin() {
+    fn ok<T: Send + Sync + Unpin>() {}
+    ok::<Encoder>();
+    ok::<Decoder>();
+    ok::<Frame>();
+    ok::<amr_wb::rfc4867::Error>();
+    ok::<(Mode, RxFrameType, Dtx, amr_wb::rfc4867::Packing)>();
+}

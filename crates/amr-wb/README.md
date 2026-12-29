@@ -2,8 +2,9 @@
 
 Pure-Rust, bit-exact AMR-WB (3GPP TS 26.173, ITU-T G.722.2) speech decoder and encoder, with
 RFC 4867 packing (`.awb` files, RTP payloads octet-aligned and bandwidth-efficient). No
-dependencies; the only `unsafe` is `src/simd.rs` (runtime AVX2 dispatch, AVX2 kernels). The decoder is ported from opencore-amr 0.1.6, the encoder from
-vo-amrwbenc 0.1.3 (both Apache-2.0), each corrected to the specification wherever it differs.
+dependencies; the only `unsafe` is `src/simd.rs` (runtime AVX2 dispatch, AVX2 kernels). The decoder
+is ported from opencore-amr 0.1.6, the encoder from vo-amrwbenc 0.1.3 (both Apache-2.0), each
+corrected to the specification wherever it differs.
 
 ```rust
 use amr_wb::{Decoder, Dtx, Encoder, L_FRAME, Mode, rfc4867};
@@ -41,7 +42,7 @@ Measured, with the recipe that reproduces each number, in
   DTX, mode switching, frame and bit synchronisation), with the two encoder changes since
   vo-amrwbenc (CR 26.173-0032 and -0036). vo-amrwbenc gets 3,006/3,101.
 - **Encoder ≈1.6× the speed of vo-amrwbenc** (1.51–1.63× per mode) with runtime AVX2 dispatch;
-  the portable code is on par with it (0.99×).
+  the portable code 1.05× (0.95–1.24× per mode).
 - **Differentially tested against the TS 26.173 reference C**: the whole decoder on 1,600
   stress streams (corrupted and random bits, bad, lost and degraded frames, SID and NO_DATA
   sequences, mode switching), the whole encoder on 64 stress streams (speech up to clipping,
@@ -68,7 +69,8 @@ after NO_DATA frames that arrive mid-speech.
 ## Scope
 Single channel. RTP without interleaving, CRCs or robust sorting (the SDP defaults); `.awb`
 files without the multi-channel header. Frame types 10–13 (reserved) are reported as errors.
-Needs Rust 1.88 or later.
+Integer arithmetic only: the same output on every target (tested: x86-64, aarch64). Needs Rust
+1.88 or later.
 
 ## License
 Apache-2.0 ([LICENSE](https://github.com/jj2218/amr-rs/blob/main/crates/amr-wb/LICENSE)).

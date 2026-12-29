@@ -121,7 +121,7 @@ pub(crate) fn dtx_buffer(st: &mut DtxEncState, lsp_new: &[i16; M], speech: &[i16
             break;
         }
     }
-    let (log_en_e, log_en_m) = log2(l_frame_en, ov);
+    let (log_en_e, log_en_m) = log2(l_frame_en);
     let l_temp = (log_en_e as i32) << 10;
     let mut log_en = if l_temp != l_temp as i16 as i32 {
         *ov = true;

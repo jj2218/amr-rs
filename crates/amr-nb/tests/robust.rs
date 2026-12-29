@@ -77,3 +77,15 @@ fn writer_packs_bits_as_the_decoder_reads_them() {
     let want: Vec<i16> = f.bits[..n].iter().map(|&v| (v == 1) as i16).collect();
     assert_eq!(back.bits[..n], want[..]);
 }
+
+/// The public types move and share across threads and need no pinning: losing an auto trait
+/// (a `Rc` or raw pointer inside) would break users, so it fails here first.
+#[test]
+fn public_types_are_send_sync_unpin() {
+    fn ok<T: Send + Sync + Unpin>() {}
+    ok::<Encoder>();
+    ok::<Decoder>();
+    ok::<Frame>();
+    ok::<amr_nb::rfc4867::Error>();
+    ok::<(Mode, RxFrameType, Dtx, amr_nb::rfc4867::Packing)>();
+}

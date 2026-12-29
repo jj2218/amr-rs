@@ -61,7 +61,8 @@ fn down_samp(sig: &[i16], sig_d: &mut [i16]) {
 #[allow(unsafe_code)]
 mod vs_ref {
     use super::*;
-    use crate::testutil::{Rng, with_ref};
+    use crate::testutil::Rng;
+    use ref26173_sys::with_ref;
 
     use ref26173_sys::refwb_Decim_12k8;
 

@@ -46,13 +46,12 @@ pub(crate) fn preemphasis(
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_ref {
     use super::*;
     use crate::basic_op::{mult, sub};
-    use crate::post::test_gen::signal;
     use crate::testutil::Rng;
-    use opencore_sys as _;
+    use crate::testutil::signal;
 
     /// `#[repr(C)]` mirror of the C state struct (one `Word16`).
     #[repr(C)]

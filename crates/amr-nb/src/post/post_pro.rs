@@ -139,8 +139,8 @@ fn post_process_exact(st: &mut PostProcessState, signal: &mut [i16], lg: usize, 
             .wrapping_add(x1 as i32 * c_b1)
             .wrapping_add(x2 as i32 * c_b2);
         let y = (((u1 as i64 * c_a1) >> 15) as i32).wrapping_add(((u2 as i64 * c_a2) >> 15) as i32);
-        let l_tmp = l_shl(y.wrapping_add(x), 3, ov);
-        *s = round(l_shl(l_tmp, 1, ov), ov);
+        let l_tmp = l_shl(y.wrapping_add(x), 3);
+        *s = round(l_shl(l_tmp, 1), ov);
         u2 = u1;
         u1 = l_tmp >> 1;
     }
@@ -150,12 +150,11 @@ fn post_process_exact(st: &mut PostProcessState, signal: &mut [i16], lg: usize, 
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_ref {
     use super::*;
-    use crate::post::test_gen::signal;
     use crate::testutil::Rng;
-    use opencore_sys as _;
+    use crate::testutil::signal;
 
     /// `#[repr(C)]` mirror of `Post_ProcessState`.
     #[repr(C)]

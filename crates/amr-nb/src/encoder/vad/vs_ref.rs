@@ -1,6 +1,10 @@
 //! Differential tests of `vad` against the TS 26.073 reference (`ref26073-sys`;
 //! helpers in `encoder::vs_ref`).
-#![allow(unsafe_code, clippy::too_many_arguments)]
+#![allow(
+    unsafe_code,
+    clippy::undocumented_unsafe_blocks,
+    clippy::too_many_arguments
+)]
 
 use crate::encoder::vad::{VadState, vad1};
 use crate::encoder::vs_ref::whole::Gen;
@@ -9,7 +13,7 @@ use crate::testutil::Rng;
 use ref26073_sys::with_ref;
 
 #[test]
-fn vad1_matches_c() {
+fn vad1_vs_ref() {
     for seed in 0..20 {
         let mut sig = Gen::new(seed);
         let mut g = Rng::new(seed);

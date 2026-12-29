@@ -1,6 +1,6 @@
 //! Long-term (adaptive codebook) prediction with fractional lag (`common/pred_lt.cpp`).
 
-use crate::basic_op::{Flag, MAX_32, l_mac, max_abs, round};
+use crate::basic_op::{MAX_32, l_mac, max_abs, round};
 
 const UP_SAMP_MAX: i16 = 6;
 const L_INTER10: usize = super::L_INTERPOL - 1;
@@ -81,7 +81,6 @@ pub(crate) fn pred_lt_3or6(
     mut frac: i16,
     l_subfr: i16,
     flag3: i16,
-    _ov: &mut Flag,
 ) {
     // Index (into exc_buf) of C's pX0.
     let mut x0 = exc_off as isize - t0 as isize;
@@ -152,7 +151,7 @@ pub(crate) fn pred_lt_3or6(
 
 /// One block of 8 outputs (wrapping sums, so any tap order): `simd::pred_block`'s array form
 /// (its non-x86 body and its oracle).
-#[cfg_attr(all(target_arch = "x86_64", not(amr_nb_arrays)), allow(dead_code))]
+#[cfg_attr(all(target_arch = "x86_64", not(no_intrinsics)), allow(dead_code))]
 pub(crate) fn block_portable(src: &[i16; BLOCK_IN], k: &[i16; 2 * L_INTER10]) -> [i32; B] {
     let mut acc = [0x0000_4000i32; B];
     for (t, &c) in k.iter().enumerate() {
@@ -165,12 +164,12 @@ pub(crate) fn block_portable(src: &[i16; BLOCK_IN], k: &[i16; 2 * L_INTER10]) ->
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_ref {
-    use super::super::{L_INTERPOL, L_SUBFR, PIT_MAX};
+    use super::super::{L_INTERPOL, L_SUBFR};
     use super::*;
+    use crate::cnst::PIT_MAX;
     use crate::testutil::{N, Rng};
-    use opencore_sys as _;
 
     use ref26073_sys::ref_Pred_lt_3or6 as c_pred_lt_3or6;
 
@@ -228,8 +227,7 @@ mod vs_ref {
             let l_subfr = if n % 16 == 0 { 41 } else { 40 };
             let mut r = buf;
             let mut c = buf;
-            let mut ro = false;
-            pred_lt_3or6(&mut r, OFF, t0, frac, l_subfr, flag3, &mut ro);
+            pred_lt_3or6(&mut r, OFF, t0, frac, l_subfr, flag3);
             {
                 let _l = ref26073_sys::lock();
                 unsafe { c_pred_lt_3or6(c.as_mut_ptr().add(OFF), t0, frac, l_subfr, flag3) };

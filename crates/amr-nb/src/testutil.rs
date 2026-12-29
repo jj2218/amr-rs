@@ -41,7 +41,41 @@ impl Rng {
     pub fn shift(&mut self) -> i16 {
         (self.u64() % 81) as i16 - 40
     }
+    /// Uniform-ish in `0..n` (`n > 0`).
+    #[allow(dead_code)] // the integration tests' (`#[path]`)
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.u64() % n
+    }
+    /// True `percent` times in 100.
+    #[allow(dead_code)] // the integration tests' (`#[path]`)
+    pub fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
 }
 
 /// Number of random cases per differential test.
-pub const N: usize = 200_000;
+pub const N: usize = cases(200_000);
+
+/// Fills `buf` with a signal of random amplitude (`>> 0..16`), sprinkled (1 in 16) with
+/// full-range values.
+pub fn signal(g: &mut Rng, buf: &mut [i16]) {
+    let scale = (g.u64() % 16) as u32;
+    for v in buf {
+        *v = if g.u64().is_multiple_of(16) {
+            g.i16()
+        } else {
+            (g.u64() as i16) >> scale
+        };
+    }
+}
+
+/// `n` random cases per test, or `n / 1000` (at least 16) under Miri (`just miri`), which
+/// interprets every instruction.
+#[allow(dead_code)] // not every test build uses it
+pub const fn cases(n: usize) -> usize {
+    if cfg!(miri) {
+        if n / 1000 > 16 { n / 1000 } else { 16 }
+    } else {
+        n
+    }
+}

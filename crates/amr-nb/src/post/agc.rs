@@ -66,7 +66,7 @@ pub(crate) fn agc(
         return;
     }
     let mut exp = norm_l(s) - 1;
-    let mut l_temp = l_shl(s, exp, ov);
+    let mut l_temp = l_shl(s, exp);
     let gain_out = round(l_temp, ov);
 
     s = energy_new(sig_in, l_trm, ov);
@@ -74,14 +74,14 @@ pub(crate) fn agc(
         0
     } else {
         let i = norm_l(s);
-        l_temp = l_shl(s, i, ov);
+        l_temp = l_shl(s, i);
         let gain_in = round(l_temp, ov);
         exp -= i;
         s = div_s(gain_out, gain_in) as i32;
-        s = l_shl(s, 7, ov);
-        s = l_shr(s, exp, ov);
-        s = inv_sqrt(s, ov);
-        let i = round(l_shl(s, 9, ov), ov);
+        s = l_shl(s, 7);
+        s = l_shr(s, exp);
+        s = inv_sqrt(s);
+        let i = round(l_shl(s, 9), ov);
         mult(i, sub(32767, agc_fac, ov), ov)
     };
 
@@ -108,7 +108,7 @@ pub(crate) fn agc(
         for v in &mut sig_out[..l_trm] {
             gain = mult(gain, agc_fac, ov);
             gain = add(gain, g0, ov);
-            *v = (l_shl(l_mult(*v, gain, ov), 3, ov) >> 16) as i16;
+            *v = (l_shl(l_mult(*v, gain, ov), 3) >> 16) as i16;
         }
     }
     st.past_gain = gain;
@@ -121,7 +121,7 @@ pub(crate) fn agc2(sig_in: &[i16], sig_out: &mut [i16], l_trm: usize, ov: &mut F
         return;
     }
     let mut exp = norm_l(s) - 1;
-    let mut l_temp = l_shl(s, exp, ov);
+    let mut l_temp = l_shl(s, exp);
     let gain_out = round(l_temp, ov);
 
     s = energy_new(sig_in, l_trm, ov);
@@ -129,7 +129,7 @@ pub(crate) fn agc2(sig_in: &[i16], sig_out: &mut [i16], l_trm: usize, ov: &mut F
         0
     } else {
         let i = norm_l(s);
-        l_temp = l_shl(s, i, ov);
+        l_temp = l_shl(s, i);
         let gain_in = round(l_temp, ov);
         exp -= i;
         let temp = div_s(gain_out, gain_in);
@@ -141,8 +141,8 @@ pub(crate) fn agc2(sig_in: &[i16], sig_out: &mut [i16], l_trm: usize, ov: &mut F
         } else {
             s << 7
         };
-        s = l_shr(s, exp, ov);
-        s = inv_sqrt(s, ov);
+        s = l_shr(s, exp);
+        s = inv_sqrt(s);
         l_temp = if s > 0x003F_FFFF {
             MAX_32
         } else if s < -4_194_304 {
@@ -166,12 +166,11 @@ pub(crate) fn agc2(sig_in: &[i16], sig_out: &mut [i16], l_trm: usize, ov: &mut F
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_ref {
     use super::*;
-    use crate::post::test_gen::signal;
     use crate::testutil::Rng;
-    use opencore_sys as _;
+    use crate::testutil::signal;
 
     /// `#[repr(C)]` mirror of the C state struct (one `Word16`).
     #[repr(C)]

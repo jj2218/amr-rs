@@ -8,6 +8,12 @@
 //!   `shim_wbenc.c`.
 use std::path::PathBuf;
 
+#[allow(dead_code)] // each build uses a part
+mod sys_build {
+    include!("../../scripts/sys_build.rs");
+}
+use sys_build::*;
+
 const DEC: &[&str] = &[
     "agc",
     "amrdecode",
@@ -260,55 +266,25 @@ const COMMON: &[&str] = &[
     "window_tab",
 ];
 
-/// The gitignored `.cache/` of this checkout, or of the main checkout when building in a
-/// `git worktree` (which has no `.cache/` of its own).
-fn cache_dir() -> PathBuf {
-    let ws = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    if ws.join(".cache/opencore").exists() {
-        return ws.join(".cache");
-    }
-    let out = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(&ws)
-        .output()
-        .ok()
-        .filter(|o| o.status.success());
-    match out {
-        Some(o) => PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())
-            .parent()
-            .map_or_else(|| ws.join(".cache"), |main| main.join(".cache")),
-        None => ws.join(".cache"),
-    }
-}
-
 fn main() {
+    let cache = cache_dir("opencore");
     let root = std::env::var_os("OPENCORE_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| cache_dir().join("opencore/opencore-amr-0.1.6"));
+        .unwrap_or_else(|| cache.join("opencore/opencore-amr-0.1.6"));
     assert!(
         root.join("amrnb/wrapper.cpp").exists(),
         "opencore sources not found at {}: run `just opencore`",
         root.display()
     );
     let amr = root.join("opencore/codecs_v2/audio/gsm_amr");
-    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let build = || {
         let mut b = cc::Build::new();
-        b.flag("-x")
-            .flag("c")
-            .flag("-std=c99")
-            // Legacy C: quiet, but what GCC >= 14 and Clang >= 16 reject fails here too (not `-w`,
-            // which also hides -Werror; cc adds -Wall -Wextra before these flags).
-            .flag("-Wno-all")
-            .flag("-Wno-extra")
-            .flag_if_supported("-Wno-builtin-declaration-mismatch")
-            .flag("-Werror=implicit-function-declaration")
-            .flag("-Werror=implicit-int")
-            .flag("-Werror=int-conversion")
-            .flag("-Werror=incompatible-pointer-types")
-            .opt_level(3);
+        b.flag("-x").flag("c").flag("-std=c99");
+        legacy_c(&mut b).opt_level(3);
         if std::env::var_os("CARGO_FEATURE_PIN_UB").is_some() {
             b.flag("-ftrivial-auto-var-init=zero").flag("-fwrapv");
+            assert_wrapping(&b);
         }
         b
     };
@@ -364,7 +340,7 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_WBENC").is_some() {
         let vo = std::env::var_os("VO_AMRWBENC_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| cache_dir().join("opencore/vo-amrwbenc-0.1.3"));
+            .unwrap_or_else(|| cache.join("opencore/vo-amrwbenc-0.1.3"));
         assert!(
             vo.join("enc_if.h").exists(),
             "vo-amrwbenc sources not found at {}: run `just opencore`",
@@ -379,12 +355,19 @@ fn main() {
             b.file(vo.join("amrwbenc/src").join(format!("{f}.c")));
         }
         b.compile("vo_amrwbenc");
+        println!("cargo:rerun-if-changed={}", vo.display());
     }
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=shim.c");
-    println!("cargo:rerun-if-changed=shim_wb.c");
-    println!("cargo:rerun-if-changed=shim_wbenc.c");
+    for f in [
+        "src/shim.c",
+        "src/shim_wb.c",
+        "src/shim_wbenc.c",
+        "src/compat",
+    ] {
+        println!("cargo:rerun-if-changed={f}");
+    }
     println!("cargo:rerun-if-env-changed=VO_AMRWBENC_DIR");
-    println!("cargo:rerun-if-changed=compat");
     println!("cargo:rerun-if-env-changed=OPENCORE_DIR");
+    // a scratch copy with debug prints (OPENCORE_DIR, VO_AMRWBENC_DIR) rebuilds when edited
+    println!("cargo:rerun-if-changed={}", root.display());
 }

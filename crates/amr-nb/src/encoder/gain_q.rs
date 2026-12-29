@@ -97,17 +97,17 @@ pub(super) fn calc_unfilt_energies(
         exp_en[0] = -15;
     } else {
         let exp = norm_l(s1);
-        frac_en[0] = (l_shl(s1, exp, ov) >> 16) as i16;
+        frac_en[0] = (l_shl(s1, exp) >> 16) as i16;
         exp_en[0] = 15 - exp;
     }
     let exp = norm_l(s2);
-    frac_en[1] = (l_shl(s2, exp, ov) >> 16) as i16;
+    frac_en[1] = (l_shl(s2, exp) >> 16) as i16;
     exp_en[1] = 15 - exp;
     let exp = norm_l(s3);
-    frac_en[2] = (l_shl(s3, exp, ov) >> 16) as i16;
+    frac_en[2] = (l_shl(s3, exp) >> 16) as i16;
     exp_en[2] = 2 - exp;
     let exp = norm_l(s4);
-    let ltp_res_en = (l_shl(s4, exp, ov) >> 16) as i16;
+    let ltp_res_en = (l_shl(s4, exp) >> 16) as i16;
     let mut exp = 15 - exp;
     frac_en[3] = ltp_res_en;
     exp_en[3] = exp;
@@ -115,10 +115,10 @@ pub(super) fn calc_unfilt_energies(
         let pred_gain = div_s(shr(frac_en[0], 1, ov), ltp_res_en);
         exp = sub(exp, exp_en[0], ov);
         let mut l_temp = (pred_gain as i32) << 16;
-        l_temp = l_shr(l_temp, exp.wrapping_add(3), ov);
-        let (ltpg_exp, ltpg_frac) = log2(l_temp, ov);
+        l_temp = l_shr(l_temp, exp.wrapping_add(3));
+        let (ltpg_exp, ltpg_frac) = log2(l_temp);
         let l_temp = crate::basic_op::l_comp(ltpg_exp.wrapping_sub(27), ltpg_frac, ov);
-        round(l_shl(l_temp, 13, ov), ov)
+        round(l_shl(l_temp, 13), ov)
     } else {
         0
     }
@@ -161,13 +161,13 @@ pub(super) fn calc_filt_energies(
     };
     let (s2, s3) = (chain(xn), chain(y1));
     let exp = norm_l(s1);
-    frac_coeff[2] = (l_shl(s1, exp, ov) >> 16) as i16;
+    frac_coeff[2] = (l_shl(s1, exp) >> 16) as i16;
     exp_coeff[2] = -3 - exp;
     let exp = norm_l(s2);
-    frac_coeff[3] = negate((l_shl(s2, exp, ov) >> 16) as i16);
+    frac_coeff[3] = negate((l_shl(s2, exp) >> 16) as i16);
     exp_coeff[3] = 7 - exp;
     let exp = norm_l(s3);
-    frac_coeff[4] = (l_shl(s3, exp, ov) >> 16) as i16;
+    frac_coeff[4] = (l_shl(s3, exp) >> 16) as i16;
     exp_coeff[4] = 7 - exp;
     if special {
         // Saturating chain like TS 26.073 (opencore wraps; xn2 can be full scale).
@@ -176,7 +176,7 @@ pub(super) fn calc_filt_energies(
             .zip(&scaled_y2)
             .fold(0, |s, (&x, &t)| l_mac(s, x, t, ov));
         let exp = norm_l(s1);
-        let frac = (l_shl(s1, exp, ov) >> 16) as i16;
+        let frac = (l_shl(s1, exp) >> 16) as i16;
         let exp = 6 - exp;
         if frac <= 0 {
             *cod_gain_frac = 0;
@@ -199,7 +199,7 @@ pub(super) fn calc_target_energy(xn: &[i16], ov: &mut Flag) -> (i16, i16) {
     }
     let s = sum.min(MAX_32 as i64) as i32;
     let exp = norm_l(s);
-    (16 - exp, (l_shl(s, exp, ov) >> 16) as i16)
+    (16 - exp, (l_shl(s, exp) >> 16) as i16)
 }
 
 /// `G_code`: innovative codebook gain (MR122). TS 26.073 `g_code.c` with its saturating basic
@@ -209,13 +209,13 @@ pub(super) fn g_code(xn2: &[i16], y2: &[i16]) -> i16 {
     let scal: [i16; L_SUBFR] = core::array::from_fn(|i| y2[i] >> 1);
     let s = l_mac_dot(1, &xn2[..L_SUBFR], &scal, ov); // the C's L_mac chain, exact
     let exp_xy = norm_l(s);
-    let xy = (l_shl(s, exp_xy, ov) >> 16) as i16;
+    let xy = (l_shl(s, exp_xy) >> 16) as i16;
     if xy <= 0 {
         return 0;
     }
     let s = l_mac_energy(&scal, ov);
     let exp_yy = norm_l(s);
-    let yy = (l_shl(s, exp_yy, ov) >> 16) as i16;
+    let yy = (l_shl(s, exp_yy) >> 16) as i16;
     let gain = div_s(xy >> 1, yy);
     let i = exp_xy + 5 - exp_yy;
     shl(shr(gain, i, ov), 1, ov)
@@ -263,12 +263,11 @@ pub(super) fn normalise_coeffs(
     e_max: i16,
     coeff: &mut [i16],
     coeff_lo: &mut [i16],
-    ov: &mut Flag,
 ) {
     for i in 0..frac.len() {
         let j = e_max.wrapping_sub(exp_max[i]);
-        let l_tmp = l_shr((frac[i] as i32) << 16, j, ov);
-        (coeff[i], coeff_lo[i]) = l_extract(l_tmp, ov);
+        let l_tmp = l_shr((frac[i] as i32) << 16, j);
+        (coeff[i], coeff_lo[i]) = l_extract(l_tmp);
     }
 }
 
@@ -305,7 +304,7 @@ pub(super) fn qua_gain(
     let e_max = exp_max.iter().copied().max().unwrap().wrapping_add(1);
     let mut coeff = [0i16; 5];
     let mut coeff_lo = [0i16; 5];
-    normalise_coeffs(frac_coeff, &exp_max, e_max, &mut coeff, &mut coeff_lo, ov);
+    normalise_coeffs(frac_coeff, &exp_max, e_max, &mut coeff, &mut coeff_lo);
     let index = match qua_gain_exact(&cols, gcode0, &coeff, &coeff_lo, gp_limit) {
         Some(i) => i,
         None => qua_gain_search(table, gcode0, &coeff, &coeff_lo, gp_limit, ov),
@@ -316,7 +315,7 @@ pub(super) fn qua_gain(
     *qua_ener_mr122 = p[2];
     *qua_ener = p[3];
     let l_tmp = l_mult(g_code, gcode0, ov);
-    let l_tmp = l_shr(l_tmp, 10i16.wrapping_sub(exp_gcode0), ov);
+    let l_tmp = l_shr(l_tmp, 10i16.wrapping_sub(exp_gcode0));
     *gain_cod = (l_tmp >> 16) as i16;
     index as i16
 }
@@ -538,7 +537,7 @@ pub(super) fn mr795_gain_code_quant3(
     let e_max = add(exp_max.iter().copied().max().unwrap(), 1, ov);
     let mut coeff = [0i16; 5];
     let mut coeff_lo = [0i16; 5];
-    normalise_coeffs(frac_coeff, &exp_max, e_max, &mut coeff, &mut coeff_lo, ov);
+    normalise_coeffs(frac_coeff, &exp_max, e_max, &mut coeff, &mut coeff_lo);
     let mut l_tmp0 = [0i32; 3];
     for (j, &g_pitch) in g_pitch_cand.iter().enumerate() {
         let g2_pitch = mult(g_pitch, g_pitch, ov);
@@ -554,7 +553,7 @@ pub(super) fn mr795_gain_code_quant3(
     *qua_ener_mr122 = p[1];
     *qua_ener = p[2];
     let l_tmp = l_mult(p[0], gcode0, ov);
-    let l_tmp = l_shr(l_tmp, 9i16.wrapping_sub(exp_gcode0), ov);
+    let l_tmp = l_shr(l_tmp, 9i16.wrapping_sub(exp_gcode0));
     (
         (g_pitch_cand[pit_ind]),
         g_pitch_cind[pit_ind],
@@ -661,8 +660,8 @@ pub(crate) fn mr795_search_c(
         let g_pitch = g_pitch_cand[j];
         for i in 0..NB_QUA_CODE {
             let g_code = mult(QUA_GAIN_CODE[3 * i], gcode0, ov);
-            let (g2_code_h, g2_code_l) = l_extract(l_mult(g_code, g_code, ov), ov);
-            let (g_pit_cod_h, g_pit_cod_l) = l_extract(l_mult(g_code, g_pitch, ov), ov);
+            let (g2_code_h, g2_code_l) = l_extract(l_mult(g_code, g_code, ov));
+            let (g_pit_cod_h, g_pit_cod_l) = l_extract(l_mult(g_code, g_pitch, ov));
             let mut l_tmp = mac_32(l_tmp0[j], coeff[2], coeff_lo[2], g2_code_h, g2_code_l, ov);
             l_tmp = mac_32_16(l_tmp, coeff[3], coeff_lo[3], g_code, ov);
             l_tmp = mac_32(l_tmp, coeff[4], coeff_lo[4], g_pit_cod_h, g_pit_cod_l, ov);
@@ -697,17 +696,17 @@ pub(super) fn mr795_gain_code_quant_mod(
     let g2_pitch = mult(gain_pit, gain_pit, ov);
     let one_alpha = add(32767i16.wrapping_sub(alpha), 1, ov);
     let mut l_t1 = l_mult(alpha, frac_en[1], ov);
-    l_t1 = l_shl(l_t1, 1, ov);
+    l_t1 = l_shl(l_t1, 1);
     let tmp = (l_t1 >> 16) as i16;
     l_t1 = l_mult(tmp, g2_pitch, ov);
     exp_coeff[1] = exp_en[1].wrapping_sub(15);
     let t = l_mult(alpha, frac_en[2], ov);
-    let tmp = (l_shl(t, 1, ov) >> 16) as i16;
+    let tmp = (l_shl(t, 1) >> 16) as i16;
     coeff[2] = mult(tmp, gain_pit, ov);
     let exp = exp_gcode0.wrapping_sub(10);
     exp_coeff[2] = add(exp_en[2], exp, ov);
     let t = l_mult(alpha, frac_en[3], ov);
-    coeff[3] = (l_shl(t, 1, ov) >> 16) as i16;
+    coeff[3] = (l_shl(t, 1) >> 16) as i16;
     let exp = shl(exp_gcode0, 1, ov).wrapping_sub(7);
     exp_coeff[3] = add(exp_en[3], exp, ov);
     coeff[4] = mult(one_alpha, frac_en[3], ov);
@@ -722,21 +721,17 @@ pub(super) fn mr795_gain_code_quant_mod(
             e_max = exp_coeff[i];
         }
     }
-    l_t1 = l_shr(l_t1, e_max.wrapping_sub(exp_coeff[1]), ov);
+    l_t1 = l_shr(l_t1, e_max.wrapping_sub(exp_coeff[1]));
     for i in 2..=4 {
-        let l_tmp = l_shr(
-            (coeff[i] as i32) << 16,
-            e_max.wrapping_sub(exp_coeff[i]),
-            ov,
-        );
-        (coeff[i], coeff_lo[i]) = l_extract(l_tmp, ov);
+        let l_tmp = l_shr((coeff[i] as i32) << 16, e_max.wrapping_sub(exp_coeff[i]));
+        (coeff[i], coeff_lo[i]) = l_extract(l_tmp);
     }
     let exp = e_max.wrapping_sub(31);
     let tmp = exp.wrapping_sub(exp_coeff[0]);
     let s = shr(tmp, 1, ov);
-    l_t0 = l_shr(l_t0, s, ov);
+    l_t0 = l_shr(l_t0, s);
     if (tmp & 1) != 0 {
-        (coeff[0], coeff_lo[0]) = l_extract(l_t0, ov);
+        (coeff[0], coeff_lo[0]) = l_extract(l_t0);
         l_t0 = mpy_32_16(coeff[0], coeff_lo[0], 23170, ov);
     }
     let mut dist_min = MAX_32;
@@ -746,14 +741,14 @@ pub(super) fn mr795_gain_code_quant_mod(
         if g_code >= gain_code {
             break;
         }
-        let (g2_code_h, g2_code_l) = l_extract(l_mult(g_code, g_code, ov), ov);
+        let (g2_code_h, g2_code_l) = l_extract(l_mult(g_code, g_code, ov));
         let tmp = sub(g_code, gain_cod_unq, ov);
-        let (d2_code_h, d2_code_l) = l_extract(l_mult(tmp, tmp, ov), ov);
+        let (d2_code_h, d2_code_l) = l_extract(l_mult(tmp, tmp, ov));
         let mut l_tmp = mac_32_16(l_t1, coeff[2], coeff_lo[2], g_code, ov);
         l_tmp = mac_32(l_tmp, coeff[3], coeff_lo[3], g2_code_h, g2_code_l, ov);
         let (sq, exp) = sqrt_l_exp(l_tmp, ov);
         let s = shr(exp, 1, ov);
-        l_tmp = l_shr(sq, s, ov);
+        l_tmp = l_shr(sq, s);
         let d = l_sub(l_tmp, l_t0, ov);
         let tmp = round(d, ov);
         l_tmp = l_mult(tmp, tmp, ov);
@@ -767,7 +762,7 @@ pub(super) fn mr795_gain_code_quant_mod(
     *qua_ener_mr122 = p[1];
     *qua_ener = p[2];
     let l_tmp = l_mult(p[0], gcode0, ov);
-    let l_tmp = l_shr(l_tmp, 9i16.wrapping_sub(exp_gcode0), ov);
+    let l_tmp = l_shr(l_tmp, 9i16.wrapping_sub(exp_gcode0));
     *gain_cod = (l_tmp >> 16) as i16;
     index as i16
 }
@@ -861,9 +856,9 @@ pub(super) fn mr475_quant_store_results(
     *gain_pit = p[0];
     let g_code = p[1];
     let l_tmp = (g_code as i32 * gcode0 as i32).wrapping_shl(1);
-    let l_tmp = l_shr(l_tmp, 10i16.wrapping_sub(exp_gcode0), ov);
+    let l_tmp = l_shr(l_tmp, 10i16.wrapping_sub(exp_gcode0));
     *gain_cod = (l_tmp >> 16) as i16;
-    let (exp, frac) = log2(g_code as i32, ov);
+    let (exp, frac) = log2(g_code as i32);
     let exp = exp.wrapping_sub(12);
     let tmp = shr_r(frac, 5, ov);
     let qua_ener_mr122 = tmp.wrapping_add(((exp as i32) << 10) as i16);
@@ -893,15 +888,15 @@ pub(super) fn mr475_update_unq_pred(
         }
         let frac = div_s(cod_gain_frac, frac_gcode0);
         let tmp = cod_gain_exp.wrapping_sub(exp_gcode0).wrapping_sub(1);
-        let (exp, frac) = log2(frac as i32, ov);
+        let (exp, frac) = log2(frac as i32);
         let exp = exp.wrapping_add(tmp);
-        let q = shr_r(frac, 5, ov).wrapping_add(((exp as i32) << 10) as i16);
+        let q = add(shr_r(frac, 5, ov), shl(exp, 10, ov), ov);
         if q > MAX_QUA_ENER_MR122 {
             qua_ener = MAX_QUA_ENER;
             qua_ener_mr122 = MAX_QUA_ENER_MR122;
         } else {
             let l_tmp = mpy_32_16(exp, frac, 24660, ov);
-            let l_tmp = l_shl(l_tmp, 13, ov);
+            let l_tmp = l_shl(l_tmp, 13);
             qua_ener = round(l_tmp, ov);
             qua_ener_mr122 = q;
         }
@@ -1135,7 +1130,7 @@ pub(super) fn mr475_gain_quant(
     if tmp > sf0_frac_target_en {
         e = 1;
     } else {
-        let tmp = ((sf0_frac_target_en as i32 + 3) >> 2) as i16;
+        let tmp = add(sf0_frac_target_en, 3, ov) >> 2; // saturates (opencore's doesn't)
         if tmp > sf1_frac_target_en {
             e = -1;
         }
@@ -1158,7 +1153,7 @@ pub(super) fn mr475_gain_quant(
         } else {
             sf1_frac_coeff[i - 5]
         };
-        let l_tmp = l_shr((f as i32) << 16, e.wrapping_sub(exp_max[i]), ov);
+        let l_tmp = l_shr((f as i32) << 16, e.wrapping_sub(exp_max[i]));
         coeff[i] = (l_tmp >> 16) as i16;
         coeff_lo[i] = ((l_tmp >> 1) - ((l_tmp >> 16) << 15)) as i16;
     }

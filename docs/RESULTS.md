@@ -204,6 +204,25 @@ Each: **the defect**: its effect. Found: how. Rust: how the port avoids it.
     (`p_ol_wgh.cpp`) reads `corrweight[-1]`. Found: an external review's pulse-train sweep
     (the Rust port panicked on the index). Rust: that lag takes `corrweight[0]`, every other
     weight the C's (test `pulse_train_at_pit_max_encodes`).
+14. **MR475's joint gain search wraps where the reference saturates**: at a target energy of
+    32767 `MR475_gain_quant` (`qgain475.cpp`) takes `(en + 3) >> 2` = 8192, TS 26.073's
+    `shr(add(en, 3), 2)` 8191, and another gain index can be sent. Found: full-scale square waves
+    against the reference encoder (half-period 167, frame 35; the Rust port had opencore's form
+    until 2026-12-29). Rust: `add` (test `encoder_matches_ref_on_full_scale_squares`).
+15. **`levinson` wraps coefficients of 8.0 and more** (`(t0 + 0x2000) >> 14`; TS 26.073:
+    `round(L_shl())` saturates): five steady tones change the encoder's output from frame 1.
+    Found: reading every function against the reference's operators (14–18 were in the Rust port
+    too until 2026-12-29). Rust: `round(l_shl())` (test `encoder_matches_ref_on_five_tones`).
+16. **`check_lsp` wraps the distance of adjacent LSPs** more than 32767 apart (the reference's `sub`
+    saturates): a spectrum with an empty gap counts as a resonance and clips the pitch gain.
+    Found: as 15. Rust: saturates (test `encoder_matches_ref_on_a_spectral_gap`).
+17. **`Cb_gain_average`'s hangover count wraps after 32767 subframes** (164 s without a change of
+    sound; the reference's `add` saturates): the decoder then drops the code-gain smoothing
+    (ordinary input: a long steady tone, then speech). Found: as 15. Rust: saturates (test
+    `decoder_matches_ref_after_a_long_steady_sound`).
+18. **`Lsf_wt` takes the wrong branch at a distance of exactly 1843** (`> 0` for `>= 0`): 14752 for
+    the reference's 14744; no encoder output found that shows it. Found: as 15. Rust: `>=` (test
+    `lsf_wt_vs_ref`).
 
 Also differs from the current reference, not a bug: `dtx_enc` recomputes the SID parameters
 while `log_en_index == 0` (an older reference version; the vectors pass either way, the Rust
@@ -395,8 +414,8 @@ run their frame loop (homing test, 14-bit input, serial output); vo-amrwbenc at 
 | **all** | **81.9** | **130.3** | **1.59×** |
 
 Measured 2026-11-18 for 0.4.1 (earlier that day 1.57–1.59×; 2026-11-17: 1.43×; 2026-11-16: 1.21×;
-the straight port: 0.46×, 309.8 vs 142.0 µs). Portable build (`--cfg portable`, no AVX2): 0.99×,
-on par with vo-amrwbenc.
+the straight port: 0.46×, 309.8 vs 142.0 µs). Portable build (`--cfg portable`, no AVX2): 1.05×
+(0.95–1.24× per mode; 2026-12-09, after 0.4.3's rank count; it was 0.99×).
 Exact fast paths under proven bounds (the reference's saturation is kept: every guard falls
 back to its chain, each with a mutant-checked differential test), the hot kernels dispatched
 to AVX2 per call.

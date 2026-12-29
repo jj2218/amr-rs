@@ -115,11 +115,11 @@ pub(crate) fn dec_gain2_amr_wb(
     mem[PBUF + 4] = mem[PAST_GAIN_PIT];
     mem[PBUF2 + 4] = mem[PAST_GAIN_PIT];
     let (hi, lo) = int32_to_dpf(gain_cod);
-    let gain_cod = shl_int32(mul_32by16(hi, lo, gcode_inov), 3);
+    let gain_cod = shl_int32(mpy_dpf_32_16_wrapping(hi, lo, gcode_inov), 3);
     mem.copy_within(0..3, 1);
     let (mut e, mut f) = (0i16, 0i16);
     amrwb_log_2(g_code as i32, &mut e, &mut f);
     let e = e.wrapping_sub(11);
-    mem[0] = (mul_32by16(e, f, 24660) >> 3) as i16;
+    mem[0] = (mpy_dpf_32_16_wrapping(e, f, 24660) >> 3) as i16;
     (gain_pit, gain_cod)
 }

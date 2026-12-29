@@ -139,7 +139,7 @@ fn decompress_code(indx: &[i16], sign_indx: &mut [i16], pos_indx: &mut [i16], ov
     msbs = indx[NB_TRACK_MR102 + 2] >> 2;
     lsbs = indx[NB_TRACK_MR102 + 2] & 3;
     let mut t = l_mult(msbs, 25, ov);
-    let mut ia = l_shr(t, 1, ov) as i16;
+    let mut ia = l_shr(t, 1) as i16;
     ia = ia.wrapping_add(12);
     let msbs0_24 = ia >> 5;
     ia = mult(msbs0_24, 6554, ov);
@@ -209,11 +209,10 @@ pub(crate) fn dec_10i40_35bits(index: &[i16], cod: &mut [i16]) {
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_ref {
     use super::*;
     use crate::testutil::{N, Rng};
-    use opencore_sys as _;
 
     // The TS 26.073 reference, in the shape of the opencore functions these tests were
     // written against (`ov`/`o`: its overflow flag; table arguments unused).

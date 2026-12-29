@@ -1,6 +1,10 @@
 //! Differential tests of `pitch_cl` against the TS 26.073 reference (`ref26073-sys`;
 //! helpers in `encoder::vs_ref`).
-#![allow(unsafe_code, clippy::too_many_arguments)]
+#![allow(
+    unsafe_code,
+    clippy::undocumented_unsafe_blocks,
+    clippy::too_many_arguments
+)]
 
 use crate::cnst::L_INTERPOL;
 use crate::cnst::L_SUBFR;
@@ -14,7 +18,7 @@ use crate::encoder::vs_ref::*;
 use crate::testutil::{N, Rng};
 
 #[test]
-fn g_pitch_matches_c() {
+fn g_pitch_vs_ref() {
     let mut g = Rng::new(7);
     for _ in 0..N {
         let (mut xn, mut y1) = ([0i16; L_SUBFR], [0i16; L_SUBFR]);
@@ -114,11 +118,9 @@ pub(crate) fn pitch_fr_rust(p: &PitchIn) -> (i16, i16, bool, i16, i16, bool) {
     let mut st = PitchFrState {
         t0_prev_subframe: p.t0_prev,
     };
-    let mut ov = false;
     let (lag, frac, resu3, idx) = pitch_fr(
-        &mut st, p.mode, &p.t_op, &p.exc, EXC, &p.xn, &p.h, p.i_subfr, &mut ov,
+        &mut st, p.mode, &p.t_op, &p.exc, EXC, &p.xn, &p.h, p.i_subfr,
     );
-    let _ = ov;
     (lag, frac, resu3, idx, st.t0_prev_subframe, false)
 }
 
@@ -146,7 +148,7 @@ pub(crate) fn pitch_fr_c(p: &PitchIn) -> (i16, i16, bool, i16, i16, bool) {
 }
 
 #[test]
-fn convolve_matches_c() {
+fn convolve_vs_ref() {
     let mut g = Rng::new(22);
     for _ in 0..N {
         let (mut x, mut h) = ([0i16; 40], [0i16; 40]);
@@ -161,7 +163,7 @@ fn convolve_matches_c() {
 }
 
 #[test]
-fn pitch_fr_matches_c() {
+fn pitch_fr_vs_ref() {
     let mut g = Rng::new(25);
     for _ in 0..N / 10 {
         let mut p = pitch_in(&mut g);

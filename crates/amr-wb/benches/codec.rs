@@ -3,7 +3,6 @@
 //! encoder on their input PCM. `BENCH=dec` or `BENCH=enc` runs one side only. Run via
 //! `CRATE=amr-wb just bench` (pins one core). Prints µs/frame (best of BENCH_REPS, default 15)
 //! and the speedup. `just profile` runs it once under callgrind.
-#![allow(unsafe_code)] // FFI to the C baseline
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -11,10 +10,6 @@ mod common;
 use amr_wb::{Decoder, Dtx, Encoder, L_FRAME, Mode};
 use std::hint::black_box;
 use std::time::Instant;
-
-const MODES: [&str; 9] = [
-    "660", "885", "1265", "1425", "1585", "1825", "1985", "2305", "2385",
-];
 
 fn reps() -> usize {
     std::env::var("BENCH_REPS")
@@ -31,11 +26,11 @@ fn wanted(name: &str) -> bool {
 /// Exits on an unknown `BENCH_MODE` (it would run nothing) or `BENCH` (it would run both sides).
 fn check_mode() {
     if let Ok(m) = std::env::var("BENCH_MODE")
-        && !MODES.contains(&m.as_str())
+        && !common::MODE_NAMES.contains(&m.as_str())
     {
         eprintln!(
             "bench: unknown BENCH_MODE '{m}' (modes: {})",
-            MODES.join(" ")
+            common::MODE_NAMES.join(" ")
         );
         std::process::exit(2);
     }
@@ -111,7 +106,7 @@ fn decoder() {
     stages_head("dec", &amr_wb::stages::NAMES_DEC);
     println!("decoder {:>9} {:>10} {:>8}", "rust µs", "c µs", "speedup");
     let (mut tr, mut tc, mut tn) = (0.0, 0.0, 0usize);
-    for name in MODES.iter().filter(|n| wanted(n)) {
+    for name in common::MODE_NAMES.iter().filter(|n| wanted(n)) {
         let dir = format!("T_{name}/");
         let mut set: Vec<_> = cases.iter().filter(|c| c.name.starts_with(&dir)).collect();
         set.retain(|c| !c.name.contains("Dtx"));
@@ -140,21 +135,11 @@ fn decoder() {
             .collect();
         let c = best(|| {
             for (case, p) in set.iter().zip(prms.iter_mut()) {
-                // SAFETY: the shim allocates its state; each prms holds 477 words.
-                unsafe {
-                    let st = opencore_sys::oc_wb_init();
-                    let mut pcm = [0i16; L_FRAME];
-                    for (f, bits) in case.frames.iter().zip(p.iter_mut()) {
-                        opencore_sys::oc_wb_decode(
-                            st,
-                            f.mode as i16,
-                            f.frame_type as i16,
-                            bits.as_mut_ptr(),
-                            pcm.as_mut_ptr(),
-                        );
-                        black_box(&pcm);
-                    }
-                    opencore_sys::oc_wb_exit(st);
+                let mut dec = opencore_sys::WbDecoder::new();
+                let mut pcm = [0i16; L_FRAME];
+                for (f, bits) in case.frames.iter().zip(p.iter_mut()) {
+                    dec.decode(f.mode as i16, f.frame_type as i16, bits, &mut pcm);
+                    black_box(&pcm);
                 }
             }
         });
@@ -167,12 +152,17 @@ fn decoder() {
 /// Encoder (DTX off) on the single-mode vectors' input PCM (T00..T20), Rust vs vo-amrwbenc,
 /// both through their frame loops (homing test, 14-bit input, serial output).
 fn encoder() {
-    let cases = common::encoder_cases();
+    // the plain T sets only (no DTX, no sync vectors): read only those
+    let cases = common::encoder_cases_where(|n| n.starts_with("T_"));
     #[cfg(codec_stages)]
     stages_head("enc", &amr_wb::stages::NAMES_ENC);
     println!("encoder {:>9} {:>10} {:>8}", "rust µs", "c µs", "speedup");
     let (mut tr, mut tc, mut tn) = (0.0, 0.0, 0usize);
-    for (m, name) in MODES.iter().enumerate().filter(|(_, n)| wanted(n)) {
+    for (m, name) in common::MODE_NAMES
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| wanted(n))
+    {
         let dir = format!("T_{name}/");
         let set: Vec<_> = cases
             .iter()
@@ -197,22 +187,11 @@ fn encoder() {
         }
         let c = best(|| {
             for c in &set {
-                // SAFETY: the shim allocates its state, copies the 320 samples, writes at
-                // most 480 words.
-                unsafe {
-                    let st = opencore_sys::vo_wbenc_init();
-                    let mut out = [0i16; 480];
-                    for f in c.input.as_chunks::<L_FRAME>().0 {
-                        black_box(opencore_sys::vo_wbenc_encode(
-                            st,
-                            m as i32,
-                            0,
-                            f.as_ptr(),
-                            out.as_mut_ptr(),
-                        ));
-                        black_box(&out);
-                    }
-                    opencore_sys::vo_wbenc_exit(st);
+                let mut e = opencore_sys::WbEncoder::new();
+                let mut out = [0i16; 480];
+                for f in c.input.as_chunks::<L_FRAME>().0 {
+                    black_box(e.encode(m as i32, false, f, &mut out));
+                    black_box(&out);
                 }
             }
         });

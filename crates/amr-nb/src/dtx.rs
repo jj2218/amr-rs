@@ -8,34 +8,12 @@ use crate::basic_op::{
 };
 use crate::math::log2;
 
-use crate::cnst::{L_FRAME, L_SUBFR, M};
+use crate::cnst::{L_FRAME, L_SUBFR, M, RxFrameType};
 pub(crate) const DTX_HIST_SIZE: usize = 8;
 const DTX_HANG_CONST: i16 = 7;
 const DTX_MAX_EMPTY_THRESH: i16 = 50;
 const DTX_ELAPSED_FRAMES_THRESH: i16 = 24 + 7 - 1;
 const PN_INITIAL_SEED: i32 = 0x7081_6958;
-
-/// Receive frame type (TS 26.073 `enum RXFrameType`): how the channel delivered the frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(i32)]
-pub enum RxFrameType {
-    /// Speech frame received correctly.
-    SpeechGood = 0,
-    /// Speech frame with possible bit errors.
-    SpeechDegraded,
-    /// Onset: first speech frame after DTX (no speech parameters).
-    Onset,
-    /// Speech frame with errors (concealed).
-    SpeechBad,
-    /// First SID frame of a DTX period.
-    SidFirst,
-    /// SID update with comfort-noise parameters.
-    SidUpdate,
-    /// Corrupted SID frame.
-    SidBad,
-    /// Nothing received (DTX pause or frame loss).
-    NoData,
-}
 
 /// `enum DTXStateType`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -147,7 +125,7 @@ impl DtxDecState {
         self.lsf_hist[p..p + M].copy_from_slice(lsf);
 
         let l_frame_en = l_add_energy(frame, ov);
-        let (mut log_en_e, mut log_en_m) = log2(l_frame_en, ov);
+        let (mut log_en_e, mut log_en_m) = log2(l_frame_en);
         let t = (log_en_e as i32) << 10;
         log_en_e = if t != t as i16 as i32 {
             *ov = true;
@@ -458,7 +436,7 @@ pub(crate) fn dtx_dec(
         };
         pred_err = mult(pred_err, temp, ov);
     }
-    let (log_pg_e, log_pg_m) = log2(pred_err as i32, ov);
+    let (log_pg_e, log_pg_m) = log2(pred_err as i32);
     let mut log_pg = shl(log_pg_e.wrapping_sub(15), 12, ov);
     log_pg = shr(
         sub(0, add(log_pg, shr(log_pg_m, 15 - 12, ov), ov), ov),
@@ -467,12 +445,12 @@ pub(crate) fn dtx_dec(
     );
     st.log_pg_mean = add(mult(29491, st.log_pg_mean, ov), mult(3277, log_pg, ov), ov);
 
-    l_log_en_int = l_shr(l_log_en_int, 10, ov);
+    l_log_en_int = l_shr(l_log_en_int, 10);
     l_log_en_int = l_add(l_log_en_int, 4 * 65536, ov);
-    l_log_en_int = l_sub(l_log_en_int, l_shl(log_pg as i32, 4, ov), ov);
-    l_log_en_int = l_add(l_log_en_int, l_shl(st.log_en_adjust as i32, 5, ov), ov);
+    l_log_en_int = l_sub(l_log_en_int, l_shl(log_pg as i32, 4), ov);
+    l_log_en_int = l_add(l_log_en_int, l_shl(st.log_en_adjust as i32, 5), ov);
     let log_en_int_e = (l_log_en_int >> 16) as i16;
-    let log_en_int_m = l_shr(l_sub(l_log_en_int, (log_en_int_e as i32) << 16, ov), 1, ov) as i16;
+    let log_en_int_m = l_shr(l_sub(l_log_en_int, (log_en_int_e as i32) << 16, ov), 1) as i16;
     let level = crate::math::pow2(log_en_int_e, log_en_int_m, ov) as i16;
 
     let mut ex = [0i16; L_SUBFR];
@@ -582,7 +560,7 @@ fn a_refl_impl(a: &[i16; M], refl: &mut [i16; M], ov: &mut Flag) -> bool {
         let mut acc = l_sub(MAX_32, t, ov);
         let norm_shift = norm_l(acc);
         let scale = 15 - norm_shift;
-        acc = l_shl(acc, norm_shift, ov);
+        acc = l_shl(acc, norm_shift);
         let norm_prod = round(acc, ov);
         let mult = div_s(16384, norm_prod);
         for j in 0..i {
@@ -590,7 +568,7 @@ fn a_refl_impl(a: &[i16; M], refl: &mut [i16; M], ov: &mut Flag) -> bool {
             acc = l_msu(acc, refl[i], a_state[i - j - 1], ov);
             let temp = round(acc, ov);
             let mut t = l_mult(mult, temp, ov);
-            t = l_shr_r(t, scale, ov);
+            t = l_shr_r(t, scale);
             let abs = {
                 let y = t.wrapping_sub((t < 0) as i32);
                 y ^ (y >> 31)
@@ -608,11 +586,10 @@ fn a_refl_impl(a: &[i16; M], refl: &mut [i16; M], ov: &mut Flag) -> bool {
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_ref {
     use super::*;
     use crate::testutil::{N, Rng};
-    use opencore_sys as _;
 
     #[repr(C)]
     #[derive(Clone, Copy, Debug, PartialEq)]

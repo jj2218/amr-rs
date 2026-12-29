@@ -152,12 +152,12 @@ pub(crate) fn post_filter(
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_ref {
     use super::*;
-    use crate::post::test_gen::{coefs, signal};
+    use crate::post::test_gen::coefs;
+    use crate::testutil::signal;
     use crate::testutil::{N, Rng};
-    use opencore_sys as _;
 
     /// `#[repr(C)]` mirror of `Post_FilterState` (all `Word16`, no padding).
     #[repr(C)]
@@ -228,18 +228,6 @@ mod vs_ref {
         ret
     }
 
-    const MODES: [CodecMode; 9] = [
-        CodecMode::MR475,
-        CodecMode::MR515,
-        CodecMode::MR59,
-        CodecMode::MR67,
-        CodecMode::MR74,
-        CodecMode::MR795,
-        CodecMode::MR102,
-        CodecMode::MR122,
-        CodecMode::MRDTX,
-    ];
-
     /// `autocorr_h`'s bounded plain sum vs the C's loop (`autocorr_h_chain`), both lags.
     /// Classes, counted: the fast path, a declined bound where the chain still doesn't
     /// saturate, a saturating chain, and the break on a (-32768)^2 product.
@@ -302,9 +290,9 @@ mod vs_ref {
             for frame in 0..1000 {
                 // Fixed mode per sequence for most, switching every frame for the rest.
                 let mode = if seq < 9 {
-                    MODES[seq % 9]
+                    CodecMode::ALL[seq % 9]
                 } else {
-                    MODES[(g.u64() % 9) as usize]
+                    CodecMode::ALL[(g.u64() % 9) as usize]
                 };
                 let mut syn = [0i16; L_FRAME];
                 match g.u64() % 12 {

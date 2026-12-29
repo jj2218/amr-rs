@@ -2,7 +2,6 @@
 //! (`Pred_lt_3or6`) and anti-sparseness phase dispersion (`ph_disp`).
 //! Bit-exact ports of opencore-amr 0.1.6 (Apache-2.0) `dec/{d2_9pf,d2_11pf,d3_14pf,d4_17pf,
 //! d8_31pf,d1035pf,dec_lag3,dec_lag6,ph_disp}.cpp` and `common/pred_lt.cpp`.
-#![allow(unused_imports)] // re-exports used once the decoder lands
 
 mod codebook;
 mod lag;
@@ -14,9 +13,7 @@ pub(crate) use codebook::{
     decode_4i40_17bits,
 };
 pub(crate) use lag::{dec_lag3, dec_lag6};
-pub(crate) use ph_disp::{
-    PhDispState, ph_disp, ph_disp_lock, ph_disp_release, ph_disp_reset, total_exc,
-};
+pub(crate) use ph_disp::{PhDispState, ph_disp, ph_disp_lock, ph_disp_release, total_exc};
 pub(crate) use pred_lt::pred_lt_3or6;
 
-pub(crate) use crate::cnst::{CodecMode, L_INTERPOL, L_SUBFR, PIT_MAX};
+pub(crate) use crate::cnst::{CodecMode, L_INTERPOL, L_SUBFR};

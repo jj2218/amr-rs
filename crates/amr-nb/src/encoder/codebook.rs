@@ -10,10 +10,9 @@
 //! read zero-padded copies of `h` where they index it that way.
 #![allow(clippy::needless_range_loop)] // index loops mirror the C code 1:1
 
-use super::lpc::l_abs;
 use crate::basic_op::{
-    Flag, MAX_16, MAX_32, MIN_16, add, l_add, l_mac, l_mac_energy_from, l_msu, l_mult, l_shl,
-    max_abs, mult, negate, norm_l, round, shl, sum_abs,
+    Flag, MAX_16, MAX_32, MIN_16, add, l_abs, l_add, l_mac, l_mac_energy_from, l_msu, l_mult,
+    l_shl, max_abs, mult, negate, norm_l, round, shl, sum_abs,
 };
 use crate::cnst::{CodecMode, L_SUBFR};
 use crate::math::inv_sqrt;
@@ -90,7 +89,7 @@ pub(super) fn cor_h_x2(
     }
     let j = norm_l(tot) - sf;
     for i in 0..L_CODE {
-        dn[i] = round(l_shl(y32[i], j, ov), ov);
+        dn[i] = round(l_shl(y32[i], j), ov);
     }
 }
 
@@ -107,9 +106,9 @@ fn cor_h_h2(h: &[i16], ov: &mut Flag) -> [i16; L_CODE] {
     if (s >> 16) == 32767 {
         return core::array::from_fn(|i| h[i] >> 1);
     }
-    let k = (l_shl(inv_sqrt(s >> 1, ov), 7, ov) >> 16) as i16;
+    let k = (l_shl(inv_sqrt(s >> 1), 7) >> 16) as i16;
     let k = mult(k, 32440, ov);
-    core::array::from_fn(|i| round(l_shl(l_mult(h[i], k, ov), 9, ov), ov))
+    core::array::from_fn(|i| round(l_shl(l_mult(h[i], k, ov), 9), ov))
 }
 
 /// Whether `cor_h`'s sums can saturate for this `h2`: every partial sum of the matrix (and its
@@ -527,9 +526,9 @@ pub(super) fn set_sign12k2(
     // TS 26.073's operators throughout (opencore sums dn's energy wrapping, skips L_shl's
     // saturation in k_dn and keeps its L_mac quirk). 40 samples, MR122 only.
     let s = l_mac_energy_from(256, cn, ov);
-    let k_cn = (l_shl(inv_sqrt(s, ov), 5, ov) >> 16) as i16;
+    let k_cn = (l_shl(inv_sqrt(s), 5) >> 16) as i16;
     let t = l_mac_energy_from(256, dn, ov);
-    let k_dn = (l_shl(inv_sqrt(t, ov), 5, ov) >> 16) as i16;
+    let k_dn = (l_shl(inv_sqrt(t), 5) >> 16) as i16;
     let fast = k_cn >= 0 && k_dn >= 0;
     let cors = sign_cor(k_cn, cn, k_dn, dn);
     for i in 0..L_CODE {
@@ -538,7 +537,7 @@ pub(super) fn set_sign12k2(
             cors[i]
         } else {
             let s = l_mac(l_mult(k_cn, cn[i], ov), k_dn, val, ov);
-            round(l_shl(s, 10, ov), ov)
+            round(l_shl(s, 10), ov)
         };
         let neg = cor < 0;
         sign[i] = if neg { -32767 } else { 32767 };
@@ -802,8 +801,9 @@ fn beats(psk: i16, alpk: i16, sq: i16, alp: i16) -> bool {
     alpk as i32 * sq as i32 > psk as i32 * alp as i32
 }
 
-/// `search_2i40` (MR475/MR515) and MR59's search: 2 pulses, one block per track pair `[t0, t1]`, the 8 first pulses in lanes (`step5_block`), then the C's chain
-/// over the lanes' winners. Portable body of the dispatched `search_2i40`/`search_2i40_sat`.
+/// `search_2i40` (MR475/MR515) and MR59's search: 2 pulses, one block per track pair `[t0, t1]`,
+/// the 8 first pulses in lanes (`step5_block`), then the C's chain over the lanes' winners.
+/// Portable body of the dispatched `search_2i40`/`search_2i40_sat`.
 #[inline(always)]
 pub(crate) fn search_2i40_portable(
     dn: &[i16; L_CODE],

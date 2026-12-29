@@ -71,14 +71,7 @@ pub(crate) fn dec_lag3(
 
 /// `Dec_lag6`: 1/6-resolution lag decoding (MR122). `t0` is in/out as in C (the previous
 /// subframe's integer lag is read when `i_subfr != 0`); returns `T0_frac`.
-pub(crate) fn dec_lag6(
-    index: i16,
-    pit_min: i16,
-    pit_max: i16,
-    i_subfr: i16,
-    t0: &mut i16,
-    _ov: &mut Flag,
-) -> i16 {
+pub(crate) fn dec_lag6(index: i16, pit_min: i16, pit_max: i16, i_subfr: i16, t0: &mut i16) -> i16 {
     if i_subfr == 0 {
         if index < 463 {
             let mut i = index.wrapping_add(5);
@@ -116,11 +109,10 @@ pub(crate) fn dec_lag6(
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_ref {
     use super::*;
     use crate::testutil::{N, Rng};
-    use opencore_sys as _;
 
     // The TS 26.073 reference, in the shape of the opencore functions these tests were
     // written against (`ov`/`o`: its overflow flag; table arguments unused).
@@ -219,8 +211,8 @@ mod vs_ref {
                 (g.u64() % 64) as i16
             };
             let t0_in = 18 + (g.u64() % 126) as i16;
-            let (mut rt0, mut ro) = (t0_in, false);
-            let rf = dec_lag6(index, 18, 143, i_subfr, &mut rt0, &mut ro);
+            let (mut rt0, ro) = (t0_in, false);
+            let rf = dec_lag6(index, 18, 143, i_subfr, &mut rt0);
             let (mut t0, mut fr, mut co) = (t0_in, 0, 0);
             unsafe { c_dec_lag6(index, 18, 143, i_subfr, &mut t0, &mut fr, &mut co) };
             assert_eq!(

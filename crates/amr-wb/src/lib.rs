@@ -42,7 +42,6 @@
 //! assert_eq!(out.len(), pcm.len());
 //! # Ok::<(), rfc4867::Error>(())
 //! ```
-#![deny(missing_docs)]
 mod basic_op;
 mod bits;
 mod cnst;

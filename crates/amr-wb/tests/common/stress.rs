@@ -6,26 +6,8 @@
 use super::{Frame, cases};
 use amr_wb::{MAX_SERIAL_SIZE, Mode, RxFrameType, SID_BITS};
 
-/// xorshift64*, deterministic per seed.
-pub struct Rng(pub u64);
-
-impl Rng {
-    pub fn seeded(seed: u64) -> Self {
-        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
-    }
-    pub fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-    pub fn below(&mut self, n: u64) -> u64 {
-        self.next() % n
-    }
-    pub fn chance(&mut self, percent: u64) -> bool {
-        self.below(100) < percent
-    }
-}
+/// The crate's test generator (`src/testutil.rs`).
+pub use super::testutil::Rng;
 
 /// The C decoders' form of the bits (BIT_0 = -127, BIT_1 = 127).
 pub fn to_prms(bits: &[i16; MAX_SERIAL_SIZE]) -> [i16; MAX_SERIAL_SIZE] {
@@ -148,7 +130,7 @@ pub fn stream(rng: &mut Rng, pool: &[Vec<Frame>; 9], n: usize, mix: Mix) -> Vec<
             }
             6..=8 => bits[..nbits]
                 .iter_mut()
-                .for_each(|b| *b = (rng.next() >> 40) as i16 & 1),
+                .for_each(|b| *b = (rng.u64() >> 40) as i16 & 1),
             _ => bits[..nbits].fill(1),
         }
         out.push(Frame {

@@ -5,22 +5,21 @@ with VAD option 1 or 2, and RFC 4867 packing (`.amr` files, RTP payloads octet-a
 bandwidth-efficient). Ported from opencore-amr 0.1.6.
 
 ```rust
-use amr_nb::{Decoder, Dtx, Encoder, Mode, rfc4867};
+use amr_nb::{Decoder, Dtx, Encoder, L_FRAME, Mode, rfc4867};
 
 fn main() -> Result<(), rfc4867::Error> {
-    let pcm = vec![0i16; 8000]; // one second of 8 kHz, 16-bit PCM
+    let pcm = vec![0i16; 50 * L_FRAME]; // one second of 8 kHz, 16-bit PCM
 
-    // Encode: 160 samples per 20 ms frame; the `.amr` file's bytes (`std::fs::write` them).
+    // Encode: L_FRAME (160) samples per 20 ms frame; the `.amr` file's bytes (`std::fs::write` them).
     let mut enc = Encoder::new(Dtx::Off);
-    let frames: Vec<rfc4867::Frame> = pcm
-        .chunks_exact(160)
-        .map(|chunk| enc.encode(Mode::MR122, chunk.try_into().unwrap()))
+    let frames: Vec<rfc4867::Frame> = pcm.as_chunks::<L_FRAME>().0.iter()
+        .map(|frame| enc.encode(Mode::MR122, frame))
         .collect();
     let amr = rfc4867::write_storage(&frames)?;
 
     // Decode.
     let mut dec = Decoder::new();
-    let mut out = [0i16; 160];
+    let mut out = [0i16; L_FRAME];
     for frame in rfc4867::read_storage(&amr)? {
         let f = frame?; // examples/amr.rs conceals other codecs' frames instead
         dec.decode(f.frame_type, f.mode, &f.bits, &mut out);
@@ -50,19 +49,21 @@ Measured, with the recipe that reproduces each number, in
   (4.5 vs 13.6 µs per 20 ms frame), encoder ≈2.25× (24.2 vs 54.6 µs; per mode 2.08–2.39×).
   One pinned P-core of an i7-12700H (±5%), 2026-11-14; x86-64 baseline build with runtime AVX2
   dispatch. Without the AVX2 paths (`--cfg portable`): decoder 3.02×, encoder 1.78×.
-- **Thirteen defects found in the legacy C** (opencore-amr), each absent in this port, found by
+- **Eighteen defects found in the legacy C** (opencore-amr), each absent in this port, found by
   the vectors, differential tests, valgrind, inspection and fuzzing: no encoder/decoder homing;
   a `const` input buffer overwritten; an uninitialised read and three undefined-behaviour cases
-  (signed overflow, an oversized shift, an out-of-bounds table read); no PCM written for frame types 9–14; no input length
-  check; the quality bit ignored; no VAD option 2; wrapping arithmetic where TS 26.073
-  saturates; an unreachable overflow path; a comfort-noise energy clamp.
+  (signed overflow, an oversized shift, an out-of-bounds table read); no PCM written for frame types
+  9–14; no input length check; the quality bit ignored; no VAD option 2; wrapping arithmetic where
+  TS 26.073 saturates; an unreachable overflow path; a comfort-noise energy clamp.
 - **Safe Rust**: the only `unsafe` is `src/simd.rs` (runtime AVX2 dispatch, SSE2 kernels),
   plus FFI in the tests.
 
 ## Scope
 Single channel. RTP without interleaving, CRCs or robust sorting (the SDP defaults); `.amr`
 files without the multi-channel header. Frame types 9–14 (other codecs' SID, reserved) are
-reported as errors. Needs Rust 1.88 or later.
+reported as errors. The same output on every target (tested: x86-64, aarch64, and 32-bit x86
+without SSE2, where the one float expression takes the C's integer form). Needs Rust 1.88 or
+later.
 
 ## License
 Apache-2.0 ([LICENSE](https://github.com/jj2218/amr-rs/blob/main/crates/amr-nb/LICENSE)).

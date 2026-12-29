@@ -56,9 +56,9 @@ pub(crate) fn syn_filt(
 /// out-of-range test (`syn_out_of_range`) only collected in a flag. Returns false if any
 /// sample would have saturated (then `y` is garbage and `syn_exact` redoes it). Blocks of 8
 /// outputs (`simd::syn_blocks`): the x term and the terms on the 10 outputs before the block
-/// with k >= 3 are one vector pass, then the outputs run serially with only the y[n-1], y[n-2] terms (k = 1, 2)
-/// on the chain; each output's terms in the block's later outputs (k >= 3) are one vector
-/// update off the chain. 16 scalar `imul`s per block instead of 44.
+/// with k >= 3 are one vector pass, then the outputs run serially with only the y[n-1], y[n-2]
+/// terms (k = 1, 2) on the chain; each output's terms in the block's later outputs (k >= 3) are one
+/// vector update off the chain. 16 scalar `imul`s per block instead of 44.
 fn syn_fast(a: &[i16], x: &[i16], y: &mut [i16], mem: &[i16]) -> bool {
     const B: usize = 8;
     let t = syn_tab(a.try_into().unwrap());
@@ -109,8 +109,8 @@ fn syn_tab(a: &[i16; M + 1]) -> SynTab {
     }
 }
 
-/// One `syn_fast` call's coefficients as `simd::syn_blocks` takes them, each lane a pair of i16 (low,
-/// high) for `pmaddwd`: `colp[q][i]` the coefficients of old[2q], old[2q + 1] in output i
+/// One `syn_fast` call's coefficients as `simd::syn_blocks` takes them, each lane a pair of i16
+/// (low, high) for `pmaddwd`: `colp[q][i]` the coefficients of old[2q], old[2q + 1] in output i
 /// (0 where k is outside 3..=M), `upd[m][i]` output m's in output i (k = i - m >= 3), `a0x`
 /// (a0, 0x800) against (x, 1).
 pub(crate) struct SynTab {
@@ -133,7 +133,7 @@ pub(crate) fn syn_out_of_range(s: i32) -> u32 {
 /// from `old[..M]` (the M outputs before the first block) and `x`, wrapping i32 sums as
 /// `pmaddwd` makes them. Outputs as i16 (exact unless the flag is set); returns the OR of
 /// `syn_out_of_range`.
-#[cfg_attr(all(target_arch = "x86_64", not(amr_nb_arrays)), allow(dead_code))]
+#[cfg_attr(all(target_arch = "x86_64", not(no_intrinsics)), allow(dead_code))]
 pub(crate) fn syn_blocks_portable(
     t: &SynTab,
     old: &[i16; 16],
@@ -185,7 +185,7 @@ fn syn_exact(a: &[i16], x: &[i16], y: &mut [i16], mem: &[i16]) -> bool {
         for j in 1..=M {
             s = l_msu(s, a[j], buf[M + n - j], &mut ov);
         }
-        let t = l_shl(s, 3, &mut ov);
+        let t = l_shl(s, 3);
         ov |= t != s << 3; // L_shl saturated (our l_shl doesn't flag)
         buf[M + n] = round(t, &mut ov);
     }
@@ -210,7 +210,7 @@ pub(crate) fn residu(a: &[i16], x: &[i16], y: &mut [i16], lg: usize) {
             for j in 1..=M {
                 s = l_mac(s, a[j], x[M + n - j], ov);
             }
-            y[n] = round(l_shl(s, 3, ov), ov);
+            y[n] = round(l_shl(s, 3), ov);
         }
         return;
     }
@@ -259,7 +259,7 @@ fn block_acc<const B: usize>(a: &[i16], x: &[i16], n: usize) -> [i32; B] {
 }
 
 /// `simd::residu_block`'s array form over its window `w` = x[n..n + M + 8].
-#[cfg_attr(all(target_arch = "x86_64", not(amr_nb_arrays)), allow(dead_code))]
+#[cfg_attr(all(target_arch = "x86_64", not(no_intrinsics)), allow(dead_code))]
 pub(crate) fn residu_block_portable(a: &[i16; M + 1], w: &[i16; M + 8]) -> [i32; 8] {
     block_acc::<8>(a, w, 0)
 }
@@ -275,12 +275,12 @@ pub(crate) fn weight_ai(a: &[i16], fac: &[i16], a_exp: &mut [i16]) {
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_ref {
     use super::*;
-    use crate::post::test_gen::{coefs, lpc, signal};
+    use crate::post::test_gen::{coefs, lpc};
+    use crate::testutil::signal;
     use crate::testutil::{N, Rng};
-    use opencore_sys as _;
 
     // Against the TS 26.073 reference (opencore wraps and skips odd/remainder samples).
     use ref26073_sys::{

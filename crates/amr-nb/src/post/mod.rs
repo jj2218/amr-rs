@@ -58,16 +58,4 @@ pub(crate) mod test_gen {
         }
         a
     }
-
-    /// Fills `buf` with a signal of random amplitude, sprinkled with edge values.
-    pub(crate) fn signal(g: &mut Rng, buf: &mut [i16]) {
-        let scale = (g.u64() % 16) as u32;
-        for v in buf {
-            *v = if g.u64().is_multiple_of(16) {
-                g.i16()
-            } else {
-                (g.u64() as i16) >> scale
-            };
-        }
-    }
 }

@@ -407,9 +407,10 @@ fn hp400_step(mem: &mut [i16; 6], x: i16) -> i16 {
     (l1.wrapping_add(0x8000) >> 16) as i16
 }
 
-/// The 12.8 kHz synthesis: `syn_filt_32` on `exc` (its memories in `st`), then `deemphasis_32`, `highpass_50Hz_at_12k8` (into `synth`) and
-/// `highpass_400Hz_at_12k8` (into `synth400`), one sample at a time: on `syn_filt_32`'s fast
-/// path per block of its outputs, so the four serial chains run side by side.
+/// The 12.8 kHz synthesis: `syn_filt_32` on `exc` (its memories in `st`), then `deemphasis_32`,
+/// `highpass_50Hz_at_12k8` (into `synth`) and `highpass_400Hz_at_12k8` (into `synth400`), one
+/// sample at a time: on `syn_filt_32`'s fast path per block of its outputs, so the four serial
+/// chains run side by side.
 #[inline(always)]
 fn lf_synthesis(
     aq: &[i16],
@@ -534,7 +535,8 @@ fn fir31(x: &[i16; L_FIR + L_SUBFR16K + 1], fir: &[i16; L_FIR + 1], out: &mut [i
 /// The 32-tap FIRs' fast path (`crate::simd::fir32` dispatches; this is its portable body
 /// and oracle): out[n] = clamp16((Σ_{k<32} c[k]·x[n + k] + 2^(SH-1)) >> SH) with wrapping
 /// sums, exact while |Σ| + 2^(SH-1) < 2^31 (`fir31`: round(2l), SH = 15, its callers bound
-/// |Σ| below 2^30; `pred_lt4`: round(4l), SH = 14, |Σ| <= 32768·Σ|c| < 2^31 - 2^13). Transposed: the outputs in lanes, one pass per tap.
+/// |Σ| below 2^30; `pred_lt4`: round(4l), SH = 14, |Σ| <= 32768·Σ|c| < 2^31 - 2^13). Transposed:
+/// the outputs in lanes, one pass per tap.
 #[inline(always)]
 pub(crate) fn fir32_portable<const NO: usize, const SH: i32>(
     x: &[i16],
@@ -627,7 +629,7 @@ fn noise_block_is_the_generator() {
 fn oversamp_interpolate_matches_portable() {
     let mut r = crate::testutil::Rng::new(9);
     let mut clamped = [false; 2];
-    for k in 0..50_000 {
+    for k in 0..crate::testutil::cases(50_000) {
         let p = 1 + k % 4; // the phase whose tap signs a full-scale input follows
         let sign = if (k / 4) % 2 == 0 { 1 } else { -1 };
         let signal: [i16; OVERSAMP_IN] = std::array::from_fn(|i| match k % 3 {
@@ -696,7 +698,7 @@ fn hist_terms_matches_direct_sum() {
         assert_eq!((x, y), (want, want), "order {N} case {k}");
     }
     let mut r = crate::testutil::Rng::new(9);
-    for k in 0..20_000 {
+    for k in 0..crate::testutil::cases(20_000) {
         case::<M>(&mut r, k);
         case::<M16K>(&mut r, k);
     }
@@ -708,7 +710,7 @@ fn hist_terms_matches_direct_sum() {
 #[test]
 fn fir32_matches_portable() {
     let mut r = crate::testutil::Rng::new(8);
-    for k in 0..20_000 {
+    for k in 0..crate::testutil::cases(20_000) {
         let c: [i16; L_FIR + 2] = std::array::from_fn(|i| match (k % 4, i) {
             (_, 31) => 0,
             (0, _) => [i16::MIN, i16::MAX][(r.u64() & 1) as usize],

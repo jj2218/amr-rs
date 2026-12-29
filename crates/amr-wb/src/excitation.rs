@@ -570,6 +570,28 @@ pub(crate) fn mix_exc(c: &[i16; L_SUBFR], g: i16, e: &[i16; L_SUBFR], gp: i16) -
     out
 }
 
+/// The noise enhancer's code gain (TS 26.173, decoder and encoder alike): the gain smoothed
+/// towards a threshold that follows it (up by at most +19%, down by at most -16% per subframe),
+/// mixed by `fac` (stable, unvoiced frames: more threshold). Saturating as TS 26.173
+/// (`Mpy_32_16`, `L_add`; opencore adds plainly).
+#[inline(always)]
+pub(crate) fn smooth_code_gain(l_gain_code: i32, fac: i16, l_gc_thres: &mut i32) -> i32 {
+    let mut lt = l_gain_code;
+    if lt < *l_gc_thres {
+        lt = add_int32(lt, mpy_32_16(l_gain_code, 6226));
+        if lt > *l_gc_thres {
+            lt = *l_gc_thres;
+        }
+    } else {
+        lt = mpy_32_16(l_gain_code, 27536);
+        if lt < *l_gc_thres {
+            lt = *l_gc_thres;
+        }
+    }
+    *l_gc_thres = lt;
+    add_int32(mpy_32_16(l_gain_code, 32767 - fac), mpy_32_16(lt, fac))
+}
+
 /// The enhancer's code tilt: round(L_msu(L_msu(c[i] << 16, c[i + 1], t), c[i - 1], t)), the
 /// missing neighbours at the ends as 0 (an `L_msu` of 0 is the identity).
 #[inline(always)]
@@ -692,4 +714,31 @@ pub(crate) fn median5(x: &[i16], c: usize) -> i16 {
         x3 = x5;
     }
     x3
+}
+
+/// `simd::phase_conv` is `phase_conv_portable` with both impulse responses: sparse codes (as
+/// the algebraic codebook leaves them) and dense full-range ones (the saturating adds trip).
+#[cfg(test)]
+#[test]
+fn phase_conv_matches_portable() {
+    let mut r = crate::testutil::Rng::new(43);
+    for n in 0..crate::testutil::cases(20_000) {
+        let dense = n.is_multiple_of(4);
+        let code: [i16; L_SUBFR] = std::array::from_fn(|_| {
+            if dense || r.u64().is_multiple_of(8) {
+                r.i16()
+            } else {
+                0
+            }
+        });
+        let imp = if n.is_multiple_of(2) {
+            &PH_IMP_LOW
+        } else {
+            &PH_IMP_MID
+        };
+        let (mut a, mut b) = (code, code);
+        crate::simd::phase_conv(&mut a, imp);
+        phase_conv_portable(&mut b, imp);
+        assert_eq!(a, b, "case {n}");
+    }
 }

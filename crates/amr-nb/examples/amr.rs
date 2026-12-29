@@ -81,6 +81,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 /// The command line without the program name; the number of frames written. Public for the
 /// conformance test, which runs every encoder vector through it (`tests/conformance.rs`).
+///
+/// # Errors
+///
+/// A usage error, an unreadable or unwritable file, or a malformed stream.
 pub fn run(args: &[&str]) -> Result<usize, Box<dyn Error>> {
     let usage = "usage: amr encode <in.raw> <out.amr> [mode] [dtx] | amr decode <in.amr> <out.raw>";
     Ok(match *args {

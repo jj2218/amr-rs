@@ -10,7 +10,10 @@
 //! It includes CR 26.173-0027..29 (`dtx_vad_hist`: a NO_DATA frame during speech is DTX only
 //! after 8 frames without VAD), which the Rust port deliberately leaves out (a live patent).
 //! Differential tests must not send NO_DATA frames that the rule would treat differently.
-#![allow(unsafe_code, non_upper_case_globals, non_snake_case, missing_docs)]
+#![allow(non_upper_case_globals, non_snake_case)]
+
+/// The workbench's `.cache/` (the main checkout's from a git worktree): the downloads.
+pub const CACHE_DIR: &str = env!("CACHE_DIR");
 
 use std::ffi::{c_long, c_void};
 use std::sync::{Mutex, MutexGuard};
@@ -69,6 +72,13 @@ pub fn overflow() -> bool {
 pub fn clear_overflow() {
     // SAFETY: as `overflow`.
     unsafe { refwb_Overflow = 0 }
+}
+
+/// Runs `f` (calls into the reference) holding [`lock`] (the reference's overflow flag is
+/// global).
+pub fn with_ref<T>(f: impl FnOnce() -> T) -> T {
+    let _l = lock();
+    f()
 }
 
 /// The reference decoder's frame loop (`decoder.c` `main`) as it runs on `.awb` (MIME) and

@@ -1,9 +1,12 @@
 //! Kernel timings, Rust vs C, ns per call (`BENCH=kern just bench`, `KERN=<substring>`).
 //! Whole-codec timing is too coarse for one kernel, and callgrind's instruction and mispredict
 //! counts mislead.
-#![allow(unsafe_code, clippy::too_many_arguments)]
+#![allow(
+    unsafe_code,
+    clippy::undocumented_unsafe_blocks,
+    clippy::too_many_arguments
+)]
 
-use crate::basic_op::Flag;
 use crate::cnst::{CodecMode, L_FRAME, M, PIT_MAX};
 use crate::encoder::codebook::{
     RrTm, cor_h_search_8i40, cor_h_tm, cor_h_x, filtered_code, search_10i40, set_sign,
@@ -120,15 +123,7 @@ fn kernel_timing() {
         time("pred_lt_3or6", |i| {
             let (t0, frac, flag3) = args[i];
             buf[..PIT_MAX + 11].copy_from_slice(&excs[i & 7][..PIT_MAX + 11]);
-            crate::excitation::pred_lt_3or6(
-                bb(&mut buf),
-                OFF,
-                t0,
-                frac,
-                41,
-                flag3,
-                &mut Flag::default(),
-            )
+            crate::excitation::pred_lt_3or6(bb(&mut buf), OFF, t0, frac, 41, flag3)
         });
         time("pred_lt_3or6 C", |i| unsafe {
             let (t0, frac, flag3) = args[i];
@@ -187,7 +182,7 @@ fn kernel_timing() {
         signal(&mut g, x);
         let (mut rh, mut rl, mut rc, mut ov) = ([0i16; 11], [0i16; 11], [0i16; 4], false);
         crate::encoder::lpc::autocorr(x, 10, &mut rh, &mut rl, &crate::tables::WINDOW_200_40);
-        crate::encoder::lpc::lag_window(10, &mut rh, &mut rl, &mut ov);
+        crate::encoder::lpc::lag_window(10, &mut rh, &mut rl);
         crate::encoder::lpc::levinson(&mut lev, &rh, &rl, a, &mut rc, &mut ov);
     }
     let (mut rh, mut rl) = ([0i16; 11], [0i16; 11]);
@@ -268,7 +263,7 @@ fn kernel_timing() {
         bb(qua_gain_rust(bb(&gins[i])));
     });
     time("qua_gain 102 C", |i| {
-        bb(qua_gain_c(bb(&gins[i]), &mut t));
+        bb(qua_gain_c(bb(&gins[i])));
     });
     // MR795_gain_quant on encoder-like inputs (realistic exponents; the lanes accept).
     let gins: Vec<(GainIn, [[i16; 40]; 3])> = (0..64)

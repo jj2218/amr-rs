@@ -878,7 +878,8 @@ pub(crate) fn quant_6p_6n_2(pos: &[i16], n: i16) -> i32 {
 mod vs_ref {
     use super::*;
     use crate::encoder::acelp2::vs_ref::search_input;
-    use crate::testutil::{Rng, with_ref};
+    use crate::testutil::Rng;
+    use ref26173_sys::with_ref;
 
     use ref26173_sys::{
         refwb_ACELP_4t64_fx, refwb_quant_3p_3N1, refwb_quant_4p_4N, refwb_quant_5p_5N,
@@ -958,7 +959,7 @@ mod vs_ref {
             let (a, b) = (dots4::<N>(h, p, o), dots4_portable::<N>(h, p, o));
             assert_eq!(a, b, "dots4::<{N}> at {o}");
         }
-        for n in 0..20_000 {
+        for n in 0..crate::testutil::cases(20_000) {
             let edge = n % 4 == 0;
             let mut v = || {
                 if edge {

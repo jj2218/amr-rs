@@ -13,6 +13,7 @@ use common::stress::{Mix, Rng, pool, stream};
 use common::{Frame, cases};
 
 /// Decodes `frames` with both decoders; the first differing frame, if any.
+#[must_use]
 pub fn first_divergence(frames: &[Frame]) -> Option<usize> {
     let mut rust = Decoder::new();
     let mut c = ref26173_sys::Decoder::new();
@@ -44,7 +45,7 @@ fn stress_streams_match_reference() {
         };
         let mut bad = Vec::new();
         for seed in 1..=n {
-            let frames = stream(&mut Rng::seeded(seed * 8 + k), &pool, 120, mix);
+            let frames = stream(&mut Rng::new(seed * 8 + k), &pool, 120, mix);
             if let Some(at) = first_divergence(&frames) {
                 let ctx: Vec<String> = frames[at.saturating_sub(2)..=at]
                     .iter()

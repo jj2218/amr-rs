@@ -6,32 +6,18 @@ use std::path::{Path, PathBuf};
 pub mod g711;
 pub use g711::Law;
 
-/// Samples per 20 ms frame.
-pub const L_FRAME: usize = 160;
-/// Serial bits per frame in the ETS format.
-pub const MAX_SERIAL_SIZE: usize = 244;
-/// Words per frame in a 26.074 `.COD` file: `[tx_type, 244 bits, mode, 0, 0, 0, 0]`.
-const COD_WORDS: usize = 250;
+pub use amr_nb::{L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType};
 
-/// RX frame types (3GPP TS 26.073 `enum RXFrameType`).
-pub mod rx {
-    pub const SPEECH_GOOD: i16 = 0;
-    pub const SPEECH_DEGRADED: i16 = 1;
-    pub const ONSET: i16 = 2;
-    pub const SPEECH_BAD: i16 = 3;
-    pub const SID_FIRST: i16 = 4;
-    pub const SID_UPDATE: i16 = 5;
-    pub const SID_BAD: i16 = 6;
-    pub const NO_DATA: i16 = 7;
-}
+/// Words per frame in a 26.074 `.COD` file: `[tx_type, 244 bits, mode, 0, 0, 0, 0]`.
+pub const COD_FRAME: usize = 250;
 
 /// One decoder input frame.
 #[derive(Clone)]
 pub struct Frame {
-    pub rx_type: i16,
+    pub frame_type: RxFrameType,
     pub bits: [i16; MAX_SERIAL_SIZE],
-    /// Codec mode (0..=7); -1 in the file for NO_DATA frames.
-    pub mode: i16,
+    /// The codec mode; `None` (-1 in the file) for NO_DATA frames.
+    pub mode: Option<Mode>,
 }
 
 /// One `.COD` → `.OUT` conformance case.
@@ -43,25 +29,14 @@ pub struct Case {
     pub expected: Vec<i16>,
 }
 
-/// `.cache/3gpp` of this checkout, or of the main checkout when run from a git worktree.
+/// `.cache/3gpp` (the main checkout's from a git worktree: `ref26073_sys::CACHE_DIR`).
 pub fn vectors_dir() -> PathBuf {
-    let ws = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let local = ws.join(".cache/3gpp");
-    if local.join(".unpacked").exists() {
-        return local;
-    }
-    let common = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(&ws)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
-    let main = common.and_then(|c| c.parent().map(|p| p.join(".cache/3gpp")));
-    match main {
-        Some(d) if d.join(".unpacked").exists() => d,
-        _ => panic!("3GPP test vectors not found: run `just vectors`"),
-    }
+    let d = Path::new(ref26073_sys::CACHE_DIR).join("3gpp");
+    assert!(
+        d.join(".unpacked").exists(),
+        "3GPP test vectors not found: run `just vectors`"
+    );
+    d
 }
 
 fn read_i16(path: &Path) -> Vec<i16> {
@@ -76,16 +51,17 @@ fn read_i16(path: &Path) -> Vec<i16> {
 
 /// Maps the encoder's TX frame type (as stored in `.COD`) to the decoder's RX type,
 /// as the reference decoder does for encoder-generated bitstreams.
-fn tx_to_rx(tx: i16) -> i16 {
+fn tx_to_rx(tx: i16) -> RxFrameType {
+    use RxFrameType::*;
     match tx {
-        0 => rx::SPEECH_GOOD,
-        1 => rx::SID_FIRST,
-        2 => rx::SID_UPDATE,
-        3 => rx::NO_DATA,
-        4 => rx::SPEECH_DEGRADED,
-        5 => rx::SPEECH_BAD,
-        6 => rx::SID_BAD,
-        7 => rx::ONSET,
+        0 => SpeechGood,
+        1 => SidFirst,
+        2 => SidUpdate,
+        3 => NoData,
+        4 => SpeechDegraded,
+        5 => SpeechBad,
+        6 => SidBad,
+        7 => Onset,
         _ => panic!("invalid TX frame type {tx}"),
     }
 }
@@ -93,18 +69,18 @@ fn tx_to_rx(tx: i16) -> i16 {
 pub fn read_cod(path: &Path) -> Vec<Frame> {
     let w = read_i16(path);
     assert_eq!(
-        w.len() % COD_WORDS,
+        w.len() % COD_FRAME,
         0,
         "{}: not a whole number of frames",
         path.display()
     );
-    w.as_chunks::<COD_WORDS>()
+    w.as_chunks::<COD_FRAME>()
         .0
         .iter()
         .map(|f| Frame {
-            rx_type: tx_to_rx(f[0]),
+            frame_type: tx_to_rx(f[0]),
             bits: f[1..=MAX_SERIAL_SIZE].try_into().unwrap(),
-            mode: f[1 + MAX_SERIAL_SIZE],
+            mode: Mode::from_index(f[1 + MAX_SERIAL_SIZE] as usize),
         })
         .collect()
 }
@@ -298,8 +274,8 @@ pub fn compare(case: &Case, got: &[i16]) -> Result<(), String> {
                 i % L_FRAME,
                 got[i],
                 case.expected[i],
-                case.frames[f].rx_type,
-                case.frames[f].mode
+                case.frames[f].frame_type as i16,
+                case.frames[f].mode.map_or(-1, |m| m as i16)
             ))
         }
     }
@@ -328,9 +304,6 @@ pub fn run_all(label: &str, pins: &[&str], mut decode: impl FnMut(&Case) -> Vec<
     );
 }
 
-/// Words per encoder output frame in a `.COD` file: `[tx_type, 244 bits, mode, 0, 0, 0, 0]`.
-pub const COD_FRAME: usize = COD_WORDS;
-
 /// One `.INP` → `.COD` encoder conformance case.
 pub struct EncCase {
     pub name: String,
@@ -345,7 +318,8 @@ pub struct EncCase {
     pub expected: Vec<[i16; COD_FRAME]>,
 }
 
-const MODE_NAMES: [&str; 8] = ["475", "515", "59", "67", "74", "795", "102", "122"];
+/// The modes as `BENCH_MODE` and the vector file names spell them (`Mode::ALL` order).
+pub const MODE_NAMES: [&str; 8] = ["475", "515", "59", "67", "74", "795", "102", "122"];
 
 /// Encoder cases, each in linear, A-law and µ-law: NODTX `T<nn>_<mode>` (with `T<nn>.INP`),
 /// T21 mode switching (with `T21.MOD`), DTX `DTX<n>_<mode>` (VAD1, with `DTX<n>.INP`) and DTX2

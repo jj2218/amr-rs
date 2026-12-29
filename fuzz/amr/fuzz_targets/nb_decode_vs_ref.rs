@@ -8,25 +8,8 @@
 //! the first frame that would home a freshly reset Rust decoder (output 160 × 0x0008).
 #![no_main]
 
-use amr_nb::{Decoder, MAX_SERIAL_SIZE, Mode, RxFrameType};
+use amr_nb::{Decoder, L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType};
 use libfuzzer_sys::fuzz_target;
-use std::ffi::c_void;
-use std::ptr::null_mut;
-
-const MODES: [Mode; 8] = [
-    Mode::MR475,
-    Mode::MR515,
-    Mode::MR59,
-    Mode::MR67,
-    Mode::MR74,
-    Mode::MR795,
-    Mode::MR102,
-    Mode::MR122,
-];
-
-use ref26073_sys::{
-    ref_Speech_Decode_Frame, ref_Speech_Decode_Frame_exit, ref_Speech_Decode_Frame_init,
-};
 
 const TYPES: [RxFrameType; 8] = [
     RxFrameType::SpeechGood,
@@ -39,51 +22,24 @@ const TYPES: [RxFrameType; 8] = [
     RxFrameType::NoData,
 ];
 
-/// The reference decoder's state (freed on drop, also when an assertion fails).
-struct Ref(*mut c_void);
-
-impl Drop for Ref {
-    fn drop(&mut self) {
-        unsafe { ref_Speech_Decode_Frame_exit(&mut self.0) }
-    }
-}
-
 fuzz_target!(|data: &[u8]| {
-    let _l = ref26073_sys::lock();
-    let mut c = Ref(null_mut());
-    unsafe { ref_Speech_Decode_Frame_init(&mut c.0, c"Decoder".as_ptr().cast()) };
+    // (a NO_DATA frame takes the previous mode: MR475 at first in both, `ref26073_sys::Decoder`)
+    let mut c = ref26073_sys::Decoder::new();
     let mut rust = Decoder::new();
-    // decoder.c passes its previous mode with NO_DATA; the reference never initialises it
-    // (sp_dec.h), the Rust decoder starts from MR475 (`Decoder::new`): the harness follows.
-    let mut prev_mode = Mode::MR475;
     for (i, chunk) in data.as_chunks::<32>().0.iter().enumerate() {
         let ft = TYPES[usize::from(chunk[0] % 8)];
-        let mode = MODES[usize::from(chunk[0] >> 3 & 7)];
-        let mut bits: [i16; MAX_SERIAL_SIZE] =
+        let mode = Mode::ALL[usize::from(chunk[0] >> 3 & 7)];
+        let bits: [i16; MAX_SERIAL_SIZE] =
             std::array::from_fn(|k| i16::from(chunk[1 + k / 8] >> (k % 8) & 1));
-        let mut probe = [0i16; 160];
+        let mut probe = [0i16; L_FRAME];
         Decoder::new().decode(ft, mode, &bits, &mut probe);
-        if probe == [0x0008; 160] {
+        if probe == [0x0008; L_FRAME] {
             break; // a homing frame: decoder.c would reset the reference
         }
-        let mut r = [0i16; 160];
+        let mut r = [0i16; L_FRAME];
         rust.decode(ft, mode, &bits, &mut r);
-        let m = if ft == RxFrameType::NoData {
-            prev_mode
-        } else {
-            mode
-        };
-        prev_mode = m;
-        let mut cpcm = [0i16; 160];
-        unsafe {
-            ref_Speech_Decode_Frame(
-                c.0,
-                m as i32,
-                bits.as_mut_ptr(),
-                ft as i32,
-                cpcm.as_mut_ptr(),
-            )
-        };
+        let mut cpcm = [0i16; L_FRAME];
+        c.decode(ft as i32, mode as i32, &bits, &mut cpcm);
         assert_eq!(r, cpcm, "frame {i}: {ft:?} {mode:?}");
     }
 });

@@ -275,7 +275,8 @@ fn aver_isf_history(
 #[allow(unsafe_code)]
 mod vs_ref {
     use super::*;
-    use crate::testutil::{Rng, with_ref};
+    use crate::testutil::Rng;
+    use ref26173_sys::with_ref;
 
     use ref26173_sys::{
         refwb_dtx_buffer, refwb_dtx_enc, refwb_dtx_enc_exit, refwb_dtx_enc_init,

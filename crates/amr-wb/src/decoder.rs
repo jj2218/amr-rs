@@ -446,22 +446,7 @@ impl State {
                 &mut self.disp_mem,
             );
             let fac = mult_int16(stab_fac, 16384 - (voice_fac >> 1));
-            // saturating as TS 26.173 (`Mpy_32_16`, `L_add`; opencore adds plainly)
-            let mut lt = l_gain_code;
-            if lt < self.l_gc_thres {
-                lt = add_int32(lt, mpy_32_16(l_gain_code, 6226));
-                if lt > self.l_gc_thres {
-                    lt = self.l_gc_thres;
-                }
-            } else {
-                lt = mpy_32_16(l_gain_code, 27536);
-                if lt < self.l_gc_thres {
-                    lt = self.l_gc_thres;
-                }
-            }
-            self.l_gc_thres = lt;
-            l_gain_code = mpy_32_16(l_gain_code, 32767 - fac);
-            l_gain_code = add_int32(l_gain_code, mpy_32_16(lt, fac));
+            l_gain_code = smooth_code_gain(l_gain_code, fac, &mut self.l_gc_thres);
 
             // pitch-sharpened code (tilt from the voicing) plus adaptive part
             let tmp = (voice_fac >> 3) + 4096;
@@ -603,6 +588,7 @@ impl Default for Decoder {
 
 impl Decoder {
     /// A decoder in its initial (homed) state.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             st: Box::new(State::new()),

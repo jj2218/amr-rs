@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # `just test`: the codec tests in five configurations: runtime AVX2 dispatch (the whole
-# workspace), the portable path (src/simd.rs compiled out), SSE4.1 (the lib tests of crates with
-# an SSE4.1 `cfg!` branch), no default features (crates with features), and the vectors with
-# the SSE2 kernels' array forms. Each
+# workspace), the portable path (the runtime dispatch compiled out), SSE4.1 (the lib tests of
+# crates with an SSE4.1 `cfg!` branch), no default features (crates with features), and no
+# intrinsics (the baseline SSE2 kernels' portable bodies: AMR-NB's vectors, LC3's tests). Each
 # configuration builds once (`--no-run`, the builds in parallel, separate target dirs); then
 # every test binary of every configuration runs at once, from its package directory as cargo
 # runs it, plus the doc tests. `cargo test` runs a
@@ -12,28 +12,36 @@
 # TARGET=aarch64 (`just test-aarch64`): one cross-built configuration (aarch64's own kernels,
 # NEON where a simd.rs has them, else the portable code; optimised, overflow checks and debug assertions on), every binary under
 # qemu-aarch64. Correctness only: qemu's timing means nothing. No doc tests, no C_ONLY tests.
+# TARGET=nehalem (the test-nehalem recipe, AMR only): the AMR vectors on the dispatch build under qemu-x86_64
+# without AVX2 (~8 min).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
+. scripts/lib.sh  # codecs, featured, C_ONLY
 
-# every codec crate present (a product export has a subset), not the *-sys oracles
-# (aarch64: the codecs, and the -sys crates whose own tests pin the C oracle on that target)
-pkgs=$(for c in crates/*/; do c=${c%/}; c=${c#crates/}; [[ $c == *-sys && ! -e crates/$c/tests/oracle.rs ]] || printf -- '-p %s ' "$c"; done)
-# --cfg portable only changes crates with SIMD kernels (src/simd.rs): the rest would run twice
-simd=$(for c in crates/*/src/simd.rs; do [ -e "$c" ] || continue; c=${c#crates/}; printf -- '-p %s ' "${c%%/*}"; done)
+# aarch64: every codec crate present (a product export has a subset), and the -sys crates whose
+# own tests pin the C oracle on that target
+pkgs=$({ codecs; for c in crates/*-sys/tests/oracle.rs; do [ -e "$c" ] && basename "$(dirname "$(dirname "$c")")"; done; } | p_args)
+# --cfg portable only changes crates with a runtime dispatch: the rest would run twice
+simd=$(for c in $(grep -ls is_x86_feature_detected crates/*/src/simd.rs); do c=${c#crates/}; printf -- '-p %s ' "${c%%/*}"; done)
 # --cfg oracle: the C-oracle unit tests in src/ (out of a published `.crate`: package-test.sh)
 configs=("dispatch|--cfg oracle|target|--workspace")
 [ -z "$simd" ] || configs+=("portable|--cfg oracle --cfg portable|target/portable|$simd")
 # a `cfg!(target_feature = "sse4.1")` branch is otherwise compiled out on x86-64: its lib tests
 sse41=$(grep -rl 'target_feature = "sse4' crates/*/src 2>/dev/null | cut -d/ -f2 | sort -u | sed 's/^/-p /')
-grep -qw sse4_1 /proc/cpuinfo 2>/dev/null || sse41=""  # its binaries would SIGILL here
+grep -qw sse4_1 /proc/cpuinfo 2>/dev/null || { [ -z "$sse41" ] || echo "test: no SSE4.1 here: its configuration skipped"; sse41=""; }  # SIGILL
 [ -z "$sse41" ] || configs+=("sse41|--cfg oracle -C target-feature=+sse4.1|target/sse41|--lib $(echo $sse41)")
+# no AVX2 here (x86-64): the dispatch configuration runs the portable paths a second time
+[ "${TARGET:-}" = aarch64 ] || [ "$(uname -m)" != x86_64 ] || grep -qw avx2 /proc/cpuinfo 2>/dev/null \
+    || echo "test: no AVX2 here: the dispatch configuration runs the portable paths (AVX2 copies untested)"
 # cargo features (sample-rate: the sinc tables): none of them, the converters `new` refuses skipped
-nofeat=$(for c in crates/*/; do c=${c%/}; c=${c#crates/}; [[ $c == *-sys ]] || ! grep -q '^\[features\]' "crates/$c/Cargo.toml" || printf -- '-p %s ' "$c"; done)
+nofeat=$(featured | p_args)
 [ -z "$nofeat" ] || configs+=("nofeat|--cfg oracle|target/nofeat|--no-default-features $nofeat")
-[ ! -d crates/amr-nb ] ||
-    configs+=("arrays|--cfg oracle --cfg portable --cfg amr_nb_arrays|target/arrays|--release -p amr-nb --test conformance")
+# --cfg no_intrinsics: AMR-NB's vectors (release), LC3's tests
+noint="--cfg oracle --cfg portable --cfg no_intrinsics"
+[ ! -d crates/amr-nb ] || configs+=("noint|$noint|target/noint|--release -p amr-nb --test conformance")
+[ ! -d crates/lc3 ] || configs+=("noint-lc3|$noint|target/noint|-p lc3")
 runner=()
 if [ "${TARGET:-}" = aarch64 ]; then
     t=aarch64-unknown-linux-gnu
@@ -44,6 +52,14 @@ if [ "${TARGET:-}" = aarch64 ]; then
     export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true
     configs=("aarch64|--cfg oracle|target/aarch64|--release --target $t $pkgs")
     runner=(qemu-aarch64 -L /usr/aarch64-linux-gnu)
+elif [ "${TARGET:-}" = nehalem ]; then
+    # the dispatch build on a CPU without AVX2 (qemu's Nehalem: SSE4.2): the runtime fallbacks,
+    # as shipped (not `portable`'s build); the AMR vectors
+    configs=()
+    [ ! -d crates/amr-nb ] || configs+=("nehalem-nb|--cfg oracle|target/nehalem|--release -p amr-nb --test conformance")
+    [ ! -d crates/amr-wb ] || configs+=("nehalem-wb|--cfg oracle|target/nehalem|--release -p amr-wb --test conformance --test enc_conformance")
+    runner=(qemu-x86_64 -cpu Nehalem)
+    [ ${#configs[@]} -gt 0 ] || { echo "test: nehalem: no AMR crate here"; exit 0; }
 fi
 # build: every config's test binaries as "<config> <package dir> <executable>" lines
 build() {
@@ -55,15 +71,14 @@ build() {
         sed "s|^|$name |" >"$logs/list-$name"
     [ "${PIPESTATUS[0]}" -eq 0 ]
 }
-# Tests of the C oracles and the vectors alone: their results can't depend on the Rust
-# configuration, so only the dispatch run has them.
-. scripts/lib.sh  # C_ONLY
+# Tests of the C oracles and the vectors alone (lib.sh's C_ONLY): their results can't depend on
+# the Rust configuration, so only the dispatch run has them.
 # Their result depends only on the inputs below (C sources and vectors are SHA-pinned by the
 # fetch scripts; the C build: the compiler's version, the cc crate's version, every CC/CFLAGS
 # environment variable): a passing dispatch run stamps the inputs' hash, and later runs skip
 # them while it is unchanged (the TS 26.173 reference encoder alone is ~125 s of every check).
 c_key=$({
-    find crates/*-sys crates/*/tests $(ls scripts/{fetch,vectors,opencore,liblc3,aotuv,libsamplerate}.sh scripts/strict_c.rs 2>/dev/null) \
+    find crates/*-sys crates/*/tests scripts/fetch.sh $(grep -lxE '(source|\.) scripts/fetch.sh' scripts/*.sh) scripts/sys_build.rs \
         -type f | sort | xargs sha256sum
     ${CC:-cc} --version 2>&1
     grep -A1 '^name = "cc"$' Cargo.lock
@@ -78,7 +93,7 @@ skips() {
     local t
     for t in "${C_ONLY[@]}"; do
         # aarch64: the -sys crates' oracle pins run (the C on that target), the rest is skipped
-        [ "$1" = aarch64 ] && [ "$t" = oracle_hashes ] && continue
+        [ "$1" = aarch64 ] && [[ $t =~ ^(oracle|spike)_hashes$ ]] && continue
         printf -- '--skip\n%s\n' "$t"
     done
 }

@@ -106,7 +106,7 @@ pub(crate) fn gc_pred(
 
     let (exp_gcode0, frac_gcode0) = if mode == MR122 {
         ener_code = (round(ener_code, ov) as i32 * 26214) << 1;
-        let (exp, frac) = log2(ener_code, ov);
+        let (exp, frac) = log2(ener_code);
         let mut l_temp1 = ((exp as i32) - 30).wrapping_shl(16);
         ener_code = l_temp1.wrapping_add((frac as i32) << 1);
         let mut ener = MEAN_ENER_MR122;
@@ -121,7 +121,7 @@ pub(crate) fn gc_pred(
         (exp_gcode0, l_temp1.wrapping_sub(l_temp2) as i16)
     } else {
         let exp_code = norm_l(ener_code);
-        ener_code = l_shl(ener_code, exp_code, ov);
+        ener_code = l_shl(ener_code, exp_code);
         let (exp, frac) = log2_norm(ener_code, exp_code);
         let mut l_temp2 = (exp as i32 * -24660) << 1;
         let mut l_tmp = (frac as i32 * -24660) >> 15;
@@ -261,7 +261,7 @@ pub(crate) fn d_gain_code(
     } else {
         let gcode0 = pow2(14, frac, ov) as i16;
         let mut l_tmp = l_mult(p[0], gcode0, ov);
-        l_tmp = l_shr(l_tmp, sub(9, exp, ov), ov);
+        l_tmp = l_shr(l_tmp, sub(9, exp, ov));
         (l_tmp >> 16) as i16
     };
     gc_pred_update(pred_state, p[1], p[2]);
@@ -303,13 +303,13 @@ pub(crate) fn dec_gain(
         let p = &TABLE_GAIN_MR475[index as usize..];
         gain_pit = p[0];
         g_code = p[1];
-        let (mut exp, frac) = log2(g_code as i32, ov);
+        let (mut exp, frac) = log2(g_code as i32);
         exp = exp.wrapping_sub(12);
         let temp1 = shr_r(frac, 5, ov);
         let temp2 = shl(exp, 10, ov);
         qua_ener_mr122 = add(temp1, temp2, ov);
         let mut l_tmp = mpy_32_16(exp, frac, 24660, ov);
-        l_tmp = l_shl(l_tmp, 13, ov);
+        l_tmp = l_shl(l_tmp, 13);
         qua_ener = round(l_tmp, ov);
     } else {
         let p = &TABLE_GAIN_LOWRATES[index as usize..];
@@ -322,7 +322,7 @@ pub(crate) fn dec_gain(
     let gcode0 = pow2(14, frac, ov) as i16;
     let mut l_tmp = l_mult(g_code, gcode0, ov);
     let temp1 = 10i16.wrapping_sub(exp);
-    l_tmp = l_shr(l_tmp, temp1, ov);
+    l_tmp = l_shr(l_tmp, temp1);
     let gain_cod = (l_tmp >> 16) as i16;
     gc_pred_update(pred_state, qua_ener_mr122, qua_ener);
     (gain_pit, gain_cod)
@@ -584,7 +584,7 @@ pub(crate) fn cb_gain_average(
     let diff = lsp_dev_sum(lsp_aver, lsp, ov);
 
     if diff > 5325 {
-        st.hang_var = st.hang_var.wrapping_add(1);
+        st.hang_var = st.hang_var.saturating_add(1);
     } else {
         st.hang_var = 0;
     }
@@ -626,10 +626,10 @@ pub(crate) fn cb_gain_average(
         l_sum = l_mult(bg_mix, cb_gain_mix, ov);
         l_sum = l_mac(l_sum, 8192, cb_gain_mean, ov);
         l_sum = l_msu(l_sum, bg_mix, cb_gain_mean, ov);
-        cb_gain_mix = round(l_shl(l_sum, 2, ov), ov);
+        cb_gain_mix = round(l_shl(l_sum, 2), ov);
     }
 
-    st.hang_count = st.hang_count.wrapping_add(1);
+    st.hang_count = st.hang_count.saturating_add(1); // opencore wraps after 164 s
     cb_gain_mix
 }
 
@@ -666,7 +666,7 @@ pub(crate) fn ex_ctrl(
         exc_energy = shl(exc_energy, exp, ov);
         exc_energy = div_s(16383, exc_energy);
         let mut t0 = l_mult(avg_energy, exc_energy, ov);
-        t0 = l_shr(t0, sub(20, exp, ov), ov);
+        t0 = l_shr(t0, sub(20, exp, ov));
         if t0 > 32767 {
             t0 = 32767;
         }
@@ -676,7 +676,7 @@ pub(crate) fn ex_ctrl(
         }
         for e in excitation[..L_SUBFR].iter_mut() {
             t0 = l_mult(scale_factor, *e, ov);
-            t0 = l_shr(t0, 11, ov);
+            t0 = l_shr(t0, 11);
             *e = t0 as i16;
         }
     }
@@ -801,5 +801,5 @@ pub(crate) fn bgn_scd(
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_ref;

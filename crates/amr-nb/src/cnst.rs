@@ -50,11 +50,13 @@ impl Mode {
     ];
 
     /// The mode with TS 26.073 number `n` (0..=7).
+    #[must_use]
     pub fn from_index(n: usize) -> Option<Mode> {
         Self::ALL.get(n).copied()
     }
 
     /// Serial bits in a speech frame of this mode.
+    #[must_use]
     pub fn bits(self) -> usize {
         crate::tables::NUMOFBITS[self as usize] as usize
     }
@@ -95,6 +97,31 @@ impl CodecMode {
         CodecMode::MR122,
         CodecMode::MRDTX,
     ];
+}
+
+/// Serial bits per frame (the largest mode, MR122, uses all 244).
+pub const MAX_SERIAL_SIZE: usize = 244;
+
+/// Receive frame type (TS 26.073 `enum RXFrameType`): how the channel delivered the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(i32)]
+pub enum RxFrameType {
+    /// Speech frame received correctly.
+    SpeechGood = 0,
+    /// Speech frame with possible bit errors.
+    SpeechDegraded,
+    /// Onset: first speech frame after DTX (no speech parameters).
+    Onset,
+    /// Speech frame with errors (concealed).
+    SpeechBad,
+    /// First SID frame of a DTX period.
+    SidFirst,
+    /// SID update with comfort-noise parameters.
+    SidUpdate,
+    /// Corrupted SID frame.
+    SidBad,
+    /// Nothing received (DTX pause or frame loss).
+    NoData,
 }
 
 impl From<Mode> for CodecMode {

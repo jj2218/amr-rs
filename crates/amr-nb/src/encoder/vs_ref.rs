@@ -2,32 +2,19 @@
 //! encoder and `Pre_Process`, and the helpers each module's own `vs_ref` shares (signals, impulse
 //! responses, opencore's tables, the reference in opencore's function shapes: `refc`). opencore
 //! where a test says so, and as `kern`'s speed baseline.
-#![allow(unsafe_code)]
+#![allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 
-use crate::cnst::{CodecMode, L_FRAME, M};
+use crate::cnst::{CodecMode, L_FRAME};
 use crate::testutil::{N, Rng};
-use opencore_sys as _;
 use std::ffi::c_void;
 
 pub(crate) type CFlag = i32;
 
-/// A signal of random amplitude (`>> 0..16`), sprinkled with edge values.
-pub(crate) fn signal(g: &mut Rng, buf: &mut [i16]) {
-    let scale = (g.u64() % 16) as u32;
-    for v in buf {
-        *v = if g.u64().is_multiple_of(32) {
-            g.i16()
-        } else {
-            (g.u64() as i16) >> scale
-        };
-    }
-}
+pub(crate) use crate::testutil::signal;
 
 pub(crate) fn mode_of(g: &mut Rng) -> CodecMode {
     CodecMode::ALL[(g.u64() % 8) as usize]
 }
-
-const _: usize = M;
 
 /// The TS 26.073 reference (`ref26073-sys`) behind the opencore-shaped signatures these tests
 /// were written against: the tables argument is unused, the reference's global overflow flag is
@@ -62,7 +49,6 @@ pub(crate) mod refc {
         anap: *mut *mut i16,
         mode: i32,
         sub_nr: i16,
-        _t: *mut super::CommonAmrTbls,
         o: *mut CFlag,
     ) {
         unsafe {
@@ -79,14 +65,7 @@ pub(crate) mod refc {
 pub(crate) mod whole {
     use super::*;
     use crate::cnst::L_FRAME;
-    use crate::decoder::MAX_SERIAL_SIZE;
     use crate::encoder::{Dtx, Encoder};
-    use std::ptr::null_mut;
-
-    pub(crate) use ref26073_sys::{
-        ref_Speech_Encode_Frame, ref_Speech_Encode_Frame_exit, ref_Speech_Encode_Frame_init,
-        ref_sid_sync, ref_sid_sync_exit, ref_sid_sync_init,
-    };
 
     /// Signal generator: per segment a random mix of tone, noise, silence and clipping.
     pub(crate) struct Gen {
@@ -138,13 +117,8 @@ pub(crate) mod whole {
     pub(crate) fn run(seed: u64, dtx: bool, frames: usize) {
         let mut sig = Gen::new(seed);
         let mut g = Rng::new(seed ^ 0xabcdef);
-        let _l = ref26073_sys::lock();
         let mut rust = Encoder::new(if dtx { Dtx::Vad1 } else { Dtx::Off });
-        let (mut enc, mut sid) = (null_mut(), null_mut());
-        unsafe {
-            ref_Speech_Encode_Frame_init(&mut enc, dtx as i32, c"encoder".as_ptr().cast());
-            ref_sid_sync_init(&mut sid);
-        }
+        let mut c = ref26073_sys::Encoder::new(dtx);
         let mut mode = mode_of(&mut g);
         for f in 0..frames {
             if g.u64().is_multiple_of(16) {
@@ -155,20 +129,7 @@ pub(crate) mod whole {
                 pcm.iter().any(|&s| s != 0x0008),
                 "a homing frame: coder.c would reset"
             );
-            let mut speech = pcm; // C overwrites its input
-            let mut ets = [0i16; MAX_SERIAL_SIZE + 2];
-            let (mut used, mut tx) = (0, 0);
-            unsafe {
-                ref_Speech_Encode_Frame(
-                    enc,
-                    mode as i32,
-                    speech.as_mut_ptr(),
-                    ets[1..].as_mut_ptr(),
-                    &mut used,
-                );
-                ref_sid_sync(sid, used, &mut tx);
-            }
-            ets[0] = tx as i16;
+            let (c_tx, c_bits) = c.encode(mode as i32, &pcm);
             let r = rust.encode(crate::Mode::ALL[mode as usize], &pcm);
             let tx = match r.frame_type {
                 crate::RxFrameType::SpeechGood => 0,
@@ -177,18 +138,84 @@ pub(crate) mod whole {
                 _ => 3,
             };
             assert_eq!(
-                tx, ets[0],
+                tx, c_tx,
                 "seed {seed} dtx {dtx} frame {f} {mode:?}: tx type"
             );
             assert_eq!(
-                r.bits[..],
-                ets[1..=MAX_SERIAL_SIZE],
+                r.bits, c_bits,
                 "seed {seed} dtx {dtx} frame {f} {mode:?}: bits"
             );
         }
-        unsafe {
-            ref_Speech_Encode_Frame_exit(&mut enc);
-            ref_sid_sync_exit(&mut sid);
+    }
+
+    /// Every speech mode from a fresh encoder on `frames` frames of `x(n)` (n: the sample's index).
+    fn run_signal(name: &str, frames: usize, x: impl Fn(usize) -> i16) {
+        for &mode in &CodecMode::ALL[..8] {
+            let mut rust = Encoder::new(Dtx::Off);
+            let mut c = ref26073_sys::Encoder::new(false);
+            for f in 0..frames {
+                let pcm: [i16; L_FRAME] = std::array::from_fn(|i| x(f * L_FRAME + i));
+                let (_, c_bits) = c.encode(mode as i32, &pcm);
+                let r = rust.encode(crate::Mode::ALL[mode as usize], &pcm);
+                assert_eq!(r.bits, c_bits, "{name} frame {f} {mode:?}");
+            }
+        }
+    }
+
+    /// A sum of sines (Hz, amplitude), saturated to 16 bits.
+    fn tones(n: usize, t: &[(f64, f64)]) -> i16 {
+        let w = std::f64::consts::TAU * n as f64 / 8000.0;
+        t.iter().map(|&(hz, a)| a * (w * hz).sin()).sum::<f64>() as i16
+    }
+
+    /// Full-scale square waves (half-periods around 4 subframes): MR475's joint gain search meets
+    /// a target energy of 32767, where the C's `add(en, 3)` saturates (half-period 167 did).
+    #[test]
+    pub(crate) fn encoder_matches_ref_on_full_scale_squares() {
+        for half in 163..=170 {
+            run_signal(&format!("square {half}"), 40, |n| {
+                if (n / half).is_multiple_of(2) {
+                    32767
+                } else {
+                    -32767
+                }
+            });
+        }
+    }
+
+    /// Five steady tones: prediction coefficients of 8.0 and more, which `levinson`'s
+    /// `round(L_shl())` saturates.
+    #[test]
+    pub(crate) fn encoder_matches_ref_on_five_tones() {
+        let t = [
+            (314., 0.26f64),
+            (963., 0.251),
+            (1560., 0.236),
+            (2124., 0.184),
+            (2476., 0.0695),
+        ];
+        for scale in [1000., 4000., 12000.] {
+            let t = t.map(|(hz, p)| (hz, scale * p.sqrt()));
+            run_signal(&format!("five tones {scale}"), 30, |n| tones(n, &t));
+        }
+    }
+
+    /// Harmonics in two bands with nothing between them: adjacent LSPs more than 32767 apart,
+    /// where `check_lsp`'s `sub` saturates.
+    #[test]
+    pub(crate) fn encoder_matches_ref_on_a_spectral_gap() {
+        for (f0, lo, hi) in [
+            (50., 1800., 2000.),
+            (100., 1500., 2300.),
+            (70., 1200., 2600.),
+            (100., 1000., 3000.),
+        ] {
+            let t: Vec<_> = (1..80)
+                .map(|k| k as f64 * f0)
+                .filter(|&hz| hz < lo || (hz > hi && hz < 3950.))
+                .map(|hz| (hz, 1200.))
+                .collect();
+            run_signal(&format!("gap {f0} {lo} {hi}"), 40, |n| tones(n, &t));
         }
     }
 

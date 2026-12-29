@@ -409,7 +409,8 @@ fn level_calculation(
 mod vs_ref {
     use super::*;
     use crate::encoder::filters::vs_ref::signal;
-    use crate::testutil::{Rng, with_ref};
+    use crate::testutil::Rng;
+    use ref26173_sys::with_ref;
 
     use ref26173_sys::{
         refwb_ilog2, refwb_wb_vad, refwb_wb_vad_exit, refwb_wb_vad_init,

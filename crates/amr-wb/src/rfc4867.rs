@@ -35,7 +35,7 @@ const SID_FRAME_BITS: usize = SID_BITS + 1 + 4;
 const CMR_NONE: u32 = 15;
 
 /// One frame in the decoder's terms: the arguments of [`crate::Decoder::decode`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Frame {
     /// Receive type. Reading yields `SpeechGood`/`SpeechBad`, `SidFirst`/`SidUpdate`/`SidBad`
     /// (`*Bad` when the frame's quality bit Q is 0), `SpeechLost` or `NoData`.
@@ -51,6 +51,7 @@ pub struct Frame {
 
 impl Frame {
     /// A `NoData` frame (nothing received).
+    #[must_use]
     pub fn no_data() -> Self {
         Self {
             frame_type: RxFrameType::NoData,
@@ -61,7 +62,7 @@ impl Frame {
 }
 
 /// RTP payload layout, negotiated out of band (SDP `octet-align=1` or not).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Packing {
     /// Every header field and frame padded to whole octets (`octet-align=1`).
     OctetAligned,
@@ -70,7 +71,7 @@ pub enum Packing {
 }
 
 /// Why packed data could not be read or written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Error {
     /// The file doesn't start with `#!AMR-WB\n` (multi-channel files are not supported).
     BadMagic,
@@ -100,6 +101,10 @@ impl std::error::Error for Error {}
 /// Reads a single-channel `.awb` file (magic, then one header octet + padded frame per frame)
 /// as a stream of frames. A truncated frame or a frame of unknown size (types 10..=13) ends
 /// the stream with its error.
+///
+/// # Errors
+///
+/// [`Error::BadMagic`] if `data` doesn't start with the magic; then per frame, as above.
 ///
 /// ```no_run
 /// use amr_wb::{Decoder, rfc4867};
@@ -135,6 +140,10 @@ pub fn read_storage(data: &[u8]) -> Result<impl Iterator<Item = Result<Frame, Er
 }
 
 /// Writes a single-channel `.awb` file.
+///
+/// # Errors
+///
+/// [`Error::NotPackable`] for a `SpeechProbablyDegraded` frame.
 pub fn write_storage(frames: &[Frame]) -> Result<Vec<u8>, Error> {
     let mut w = BitWriter::default();
     w.out.extend_from_slice(STORAGE_MAGIC);
@@ -150,6 +159,11 @@ pub fn write_storage(frames: &[Frame]) -> Result<Vec<u8>, Error> {
 /// Reads one RTP payload: the codec mode request (`None` = no request; invalid values are
 /// ignored, RFC 4867 §4.3.1) and the frames, in order. The whole payload is validated first;
 /// octets after the last frame are ignored.
+///
+/// # Errors
+///
+/// [`Error::Truncated`] if the payload ends inside its header or a frame;
+/// [`Error::UnsupportedFrameType`] for a frame of type 10..=13 (discard the packet).
 pub fn read_rtp(
     payload: &[u8],
     packing: Packing,
@@ -206,6 +220,10 @@ pub fn read_rtp(
 
 /// Writes one RTP payload carrying `frames` (at least one) and the codec mode request `cmr`
 /// (`None`: no request).
+///
+/// # Errors
+///
+/// [`Error::NotPackable`] for no frames, or a `SpeechProbablyDegraded` one.
 ///
 /// ```
 /// use amr_wb::{Mode, RxFrameType, rfc4867::{self, Frame, Packing}};
@@ -678,11 +696,12 @@ mod tests {
 /// Against the TS 26.173 reference's storage reader (`Read_serial`, format 2 = MIME, as its
 /// `decoder -mime` reads `.awb` files), run on the same bytes through a C `FILE`.
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_ref {
     use super::tests::{all_kinds, as_written, storage};
     use super::*;
-    use crate::testutil::{Rng, with_ref};
+    use crate::testutil::Rng;
+    use ref26173_sys::with_ref;
 
     use ref26173_sys::{
         fclose, fwrite, refwb_Close_read_serial, refwb_Init_read_serial, refwb_Read_serial, rewind,
@@ -784,13 +803,13 @@ mod vs_ref {
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_c {
     use super::tests::storage;
     use super::*;
     use crate::Decoder;
     use crate::testutil::Rng;
-    use opencore_sys::{D_IF_decode, D_IF_exit, D_IF_init};
+    use opencore_sys::WbMimeDecoder;
 
     /// RESULTS.md defect: opencore's `D_IF_decode` ignores the quality bit (`quality = 1`),
     /// so frames marked damaged (Q = 0) decode exactly like good ones instead of being
@@ -798,8 +817,7 @@ mod vs_c {
     #[test]
     fn opencore_ignores_the_quality_bit() {
         let mut g = Rng::new(11);
-        // SAFETY: D_IF_init allocates its own state.
-        let (good, bad) = unsafe { (D_IF_init(), D_IF_init()) };
+        let (mut good, mut bad) = (WbMimeDecoder::new(), WbMimeDecoder::new());
         let (mut dg, mut db) = (Decoder::new(), Decoder::new());
         let mut differs_in_rust = 0;
         for _ in 0..500 {
@@ -810,20 +828,16 @@ mod vs_c {
             let (mut a, mut b) = ([0i16; 320], [0i16; 320]);
             buf[0] = ft << 3 | 4;
             let fg = storage(&[STORAGE_MAGIC.as_slice(), &buf[..n]].concat()).unwrap();
-            // SAFETY: `buf` (64 bytes) holds the largest frame (1 + 60), `a` 320 samples.
-            unsafe { D_IF_decode(good, buf.as_ptr(), a.as_mut_ptr(), 0) };
+            good.decode(&buf, &mut a);
             buf[0] = ft << 3;
             let fb = storage(&[STORAGE_MAGIC.as_slice(), &buf[..n]].concat()).unwrap();
-            // SAFETY: as above.
-            unsafe { D_IF_decode(bad, buf.as_ptr(), b.as_mut_ptr(), 0) };
+            bad.decode(&buf, &mut b);
             assert_eq!(a, b, "FT {ft}");
             let (mut ra, mut rb) = ([0i16; 320], [0i16; 320]);
             dg.decode(fg[0].frame_type, fg[0].mode, &fg[0].bits, &mut ra);
             db.decode(fb[0].frame_type, fb[0].mode, &fb[0].bits, &mut rb);
             differs_in_rust += usize::from(ra != rb);
         }
-        // SAFETY: each state freed once.
-        unsafe { (D_IF_exit(good), D_IF_exit(bad)) };
         assert!(
             differs_in_rust > 400,
             "Rust conceals Q = 0 frames ({differs_in_rust}/500 differ)"

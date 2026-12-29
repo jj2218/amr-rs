@@ -1,4 +1,4 @@
-//! Runtime CPU dispatch: the only module allowed to use `unsafe`.
+//! Runtime CPU dispatch: the only non-test module allowed to use `unsafe`.
 //!
 //! The frame decoder has one source and two copies: the portable build and an AVX2 build of
 //! the *same* source (`#[target_feature(enable = "avx2")]`), picked per frame from
@@ -11,7 +11,8 @@
 //! `--cfg portable` compiles the dispatch out (`just test` runs both paths).
 //!
 //! Where LLVM's lanes stay poor, a kernel gets an AVX2 intrinsics body here (`dots4`, `norm_lags`,
-//! `fir32`, `phase_conv`, `oversamp_interpolate`), dispatched per call the same way; its `*_portable` body is the contract and oracle.
+//! `fir32`, `phase_conv`, `oversamp_interpolate`), dispatched per call the same way; its
+//! `*_portable` body is the contract and oracle.
 #![allow(unsafe_code)] // the approved scope: #[target_feature] copies and AVX2 kernels, below
 
 use crate::cnst::{L_FRAME, L_SUBFR, M, RxFrameType};
@@ -125,9 +126,9 @@ kernels! {
 }
 
 /// `acelp4::dots4_portable` (the contract and the oracle): the 4 dots
-/// `Σ_{j<N} h[j]·p[o + 4k + j]`, on AVX2 as `pmaddwd`s sharing each 16-term `h` load across the 4 positions, then
-/// one transposed reduction (the scalar form reduced each dot alone; its 16-term group ran
-/// scalar). Wrapping like the portable sums: `pmaddwd`'s pair sum wraps only at
+/// `Σ_{j<N} h[j]·p[o + 4k + j]`, on AVX2 as `pmaddwd`s sharing each 16-term `h` load across the 4
+/// positions, then one transposed reduction (the scalar form reduced each dot alone; its 16-term
+/// group ran scalar). Wrapping like the portable sums: `pmaddwd`'s pair sum wraps only at
 /// (-32768)^2 · 2, as the wrapping i32 sum does.
 #[inline(always)]
 pub(crate) fn dots4<const N: usize>(h: &[i16; L_SUBFR], p: &[i16], o: usize) -> [i32; 4] {
@@ -144,22 +145,17 @@ pub(crate) fn dots4<const N: usize>(h: &[i16; L_SUBFR], p: &[i16], o: usize) -> 
 #[inline]
 fn dots4_avx2<const N: usize>(h: &[i16; L_SUBFR], p: &[i16], o: usize) -> [i32; 4] {
     use core::arch::x86_64::{
-        __m128i, __m256i, _mm_add_epi32, _mm_storeu_si128, _mm256_add_epi32,
-        _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16,
-        _mm256_setzero_si256, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi32,
-        _mm256_unpacklo_epi64,
+        __m128i, _mm_add_epi32, _mm_storeu_si128, _mm256_add_epi32, _mm256_castsi256_si128,
+        _mm256_extracti128_si256, _mm256_madd_epi16, _mm256_setzero_si256, _mm256_unpackhi_epi32,
+        _mm256_unpackhi_epi64, _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
     };
     const { assert!(N.is_multiple_of(16) && N <= L_SUBFR) };
     let p = &p[o..o + 12 + N]; // checked once: the loads' slices below then check for free
-    let ld = |q: &[i16; 16]| -> __m256i {
-        // SAFETY: 16 i16 behind a reference; AVX2 is enabled in this function.
-        unsafe { _mm256_loadu_si256(q.as_ptr() as *const __m256i) }
-    };
     let mut acc = [_mm256_setzero_si256(); 4];
     for c in (0..N).step_by(16) {
-        let hv = ld(h[c..c + 16].try_into().unwrap());
+        let hv = ld(h[c..].first_chunk::<16>().unwrap());
         for (k, a) in acc.iter_mut().enumerate() {
-            let w = ld(p[4 * k + c..4 * k + c + 16].try_into().unwrap());
+            let w = ld(p[4 * k + c..].first_chunk::<16>().unwrap());
             *a = _mm256_add_epi32(*a, _mm256_madd_epi16(hv, w));
         }
     }
@@ -218,24 +214,18 @@ pub(crate) fn hist_terms<const N: usize>(
 #[inline]
 fn hist_terms_avx2<const N: usize>(acc: &mut [i32; 8], c: &[[i16; 16]; HIST_PAIRS], h: &[i16; N]) {
     use core::arch::x86_64::{
-        __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_set1_epi32,
-        _mm256_setzero_si256, _mm256_slli_epi32, _mm256_storeu_si256, _mm256_sub_epi32,
+        _mm256_add_epi32, _mm256_madd_epi16, _mm256_set1_epi32, _mm256_setzero_si256,
+        _mm256_slli_epi32, _mm256_sub_epi32,
     };
     const { assert!(N.is_multiple_of(2)) };
     let c = &c[..N / 2];
     let mut t = _mm256_setzero_si256();
     for (cp, hp) in c.iter().zip(h.as_chunks::<2>().0) {
-        // SAFETY: 16 i16 behind a reference; AVX2 is enabled in this function.
-        let cv = unsafe { _mm256_loadu_si256(cp.as_ptr() as *const __m256i) };
+        let cv = ld(cp);
         let hv = _mm256_set1_epi32(tap_pair(hp[0], hp[1]));
         t = _mm256_add_epi32(t, _mm256_madd_epi16(cv, hv));
     }
-    // SAFETY: `acc` holds 8 i32 (32 bytes), read and written whole.
-    unsafe {
-        let a = _mm256_loadu_si256(acc.as_ptr() as *const __m256i);
-        let r = _mm256_sub_epi32(a, _mm256_slli_epi32::<1>(t));
-        _mm256_storeu_si256(acc.as_mut_ptr() as *mut __m256i, r);
-    }
+    st(acc, _mm256_sub_epi32(ld(acc), _mm256_slli_epi32::<1>(t)));
 }
 
 /// Two taps as one `pmaddwd` operand: c0 in the low 16 bits, c1 in the high.
@@ -243,6 +233,36 @@ fn hist_terms_avx2<const N: usize>(acc: &mut [i32; 8], c: &[[i16; 16]; HIST_PAIR
 #[inline(always)]
 fn tap_pair(c0: i16, c1: i16) -> i32 {
     (c0 as u16 as u32 | (c1 as u16 as u32) << 16) as i32
+}
+
+/// The integer lanes [`ld`] and [`st`] move (any bit pattern is a value).
+#[cfg(all(target_arch = "x86_64", not(portable)))]
+trait Lane: Copy {}
+#[cfg(all(target_arch = "x86_64", not(portable)))]
+impl Lane for i16 {}
+#[cfg(all(target_arch = "x86_64", not(portable)))]
+impl Lane for i32 {}
+
+/// One AVX2 register from the 32 bytes behind `a` (16 i16 or 8 i32): an unaligned load, safe
+/// because the reference holds them; `s[i..].first_chunk()` picks a window with one check.
+#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[target_feature(enable = "avx2")]
+#[inline]
+fn ld<T: Lane, const N: usize>(a: &[T; N]) -> core::arch::x86_64::__m256i {
+    const { assert!(size_of::<[T; N]>() == 32) };
+    // SAFETY: 32 bytes behind a reference; AVX2 is enabled in this function.
+    unsafe { core::arch::x86_64::_mm256_loadu_si256(a.as_ptr().cast()) }
+}
+
+/// [`ld`]'s store: the 32 bytes behind `a` from one AVX2 register.
+#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[target_feature(enable = "avx2")]
+#[inline]
+fn st<T: Lane, const N: usize>(a: &mut [T; N], v: core::arch::x86_64::__m256i) {
+    const { assert!(size_of::<[T; N]>() == 32) };
+    // SAFETY: 32 writable bytes behind a reference, any bit pattern a valid `T`; AVX2 is
+    // enabled in this function.
+    unsafe { core::arch::x86_64::_mm256_storeu_si256(a.as_mut_ptr().cast(), v) }
 }
 
 #[cfg(all(target_arch = "x86_64", not(portable)))]
@@ -254,10 +274,9 @@ fn fir32_avx2<const NO: usize, const SH: i32>(
     out: &mut [i16; NO],
 ) {
     use core::arch::x86_64::{
-        __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_packs_epi32,
+        __m256i, _mm256_add_epi32, _mm256_madd_epi16, _mm256_packs_epi32,
         _mm256_permute2x128_si256, _mm256_permute4x64_epi64, _mm256_set1_epi32,
-        _mm256_setzero_si256, _mm256_srai_epi32, _mm256_storeu_si256, _mm256_unpackhi_epi16,
-        _mm256_unpacklo_epi16,
+        _mm256_setzero_si256, _mm256_srai_epi32, _mm256_unpackhi_epi16, _mm256_unpacklo_epi16,
     };
     // X2 needs i < NO + 30: NB2 = NO/16 + 2 blocks of 16 pairs, reading xp[..16·NB2 + 1]
     const NX: usize = 128;
@@ -270,32 +289,40 @@ fn fir32_avx2<const NO: usize, const SH: i32>(
     // Loads of 16 i16 at xp[16b] and xp[16b + 1] (b < nb2 <= 7: within NX), stores of 8 i32
     // at x2[16b] and x2[16b + 8] (within 112); reads of 8 i32 at x2[8q + 2m] (q < NO/8,
     // m < 16: at most NO - 8 + 30 + 8 <= 110 <= 112); stores of 16 i16 at out[16j], j < NO/16.
-    // SAFETY: every access is in bounds (above); AVX2 is enabled in this function.
-    unsafe {
-        let ld = |p: *const i16| _mm256_loadu_si256(p as *const __m256i);
-        for b in 0..nb2 {
-            let (a, a1) = (ld(xp.as_ptr().add(16 * b)), ld(xp.as_ptr().add(16 * b + 1)));
-            // per 128-bit half: pairs 0..3 | 8..11 (lo), 4..7 | 12..15 (hi)
-            let (lo, hi) = (_mm256_unpacklo_epi16(a, a1), _mm256_unpackhi_epi16(a, a1));
-            let q = x2.as_mut_ptr().add(16 * b) as *mut __m256i;
-            _mm256_storeu_si256(q, _mm256_permute2x128_si256::<0x20>(lo, hi));
-            _mm256_storeu_si256(q.add(1), _mm256_permute2x128_si256::<0x31>(lo, hi));
+    for b in 0..nb2 {
+        let a = ld(xp[16 * b..].first_chunk::<16>().unwrap());
+        let a1 = ld(xp[16 * b + 1..].first_chunk::<16>().unwrap());
+        // per 128-bit half: pairs 0..3 | 8..11 (lo), 4..7 | 12..15 (hi)
+        let (lo, hi) = (_mm256_unpacklo_epi16(a, a1), _mm256_unpackhi_epi16(a, a1));
+        let (q0, q1) = x2[16 * b..]
+            .first_chunk_mut::<16>()
+            .unwrap()
+            .split_at_mut(8);
+        st::<i32, 8>(
+            q0.try_into().unwrap(),
+            _mm256_permute2x128_si256::<0x20>(lo, hi),
+        );
+        st::<i32, 8>(
+            q1.try_into().unwrap(),
+            _mm256_permute2x128_si256::<0x31>(lo, hi),
+        );
+    }
+    for m in 0..16 {
+        let cp = _mm256_set1_epi32(tap_pair(c[2 * m], c[2 * m + 1]));
+        for (q, a) in acc[..NO / 8].iter_mut().enumerate() {
+            let w = ld(x2[8 * q + 2 * m..].first_chunk::<8>().unwrap());
+            *a = _mm256_add_epi32(*a, _mm256_madd_epi16(w, cp));
         }
-        for m in 0..16 {
-            let cp = _mm256_set1_epi32(tap_pair(c[2 * m], c[2 * m + 1]));
-            for (q, a) in acc[..NO / 8].iter_mut().enumerate() {
-                let w = _mm256_loadu_si256(x2.as_ptr().add(8 * q + 2 * m) as *const __m256i);
-                *a = _mm256_add_epi32(*a, _mm256_madd_epi16(w, cp));
-            }
-        }
-        let half = _mm256_set1_epi32(1 << (SH - 1));
-        let r = |a: __m256i| _mm256_srai_epi32::<SH>(_mm256_add_epi32(a, half));
-        for j in 0..NO / 16 {
-            // packs saturates and interleaves per 128-bit half: (0..3, 8..11 | 4..7, 12..15)
-            let p = _mm256_packs_epi32(r(acc[2 * j]), r(acc[2 * j + 1]));
-            let p = _mm256_permute4x64_epi64::<0xd8>(p);
-            _mm256_storeu_si256(out.as_mut_ptr().add(16 * j) as *mut __m256i, p);
-        }
+    }
+    let half = _mm256_set1_epi32(1 << (SH - 1));
+    let r = |a: __m256i| _mm256_srai_epi32::<SH>(_mm256_add_epi32(a, half));
+    for j in 0..NO / 16 {
+        // packs saturates and interleaves per 128-bit half: (0..3, 8..11 | 4..7, 12..15)
+        let p = _mm256_packs_epi32(r(acc[2 * j]), r(acc[2 * j + 1]));
+        st(
+            out[16 * j..].first_chunk_mut::<16>().unwrap(),
+            _mm256_permute4x64_epi64::<0xd8>(p),
+        );
     }
 }
 
@@ -327,9 +354,8 @@ fn oversamp_avx2(
 ) {
     use crate::tables::FIR_UP;
     use core::arch::x86_64::{
-        __m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_max_epi32,
-        _mm256_min_epi32, _mm256_set1_epi32, _mm256_setr_epi32, _mm256_srai_epi32,
-        _mm256_storeu_si256,
+        _mm256_add_epi32, _mm256_madd_epi16, _mm256_max_epi32, _mm256_min_epi32, _mm256_set1_epi32,
+        _mm256_setr_epi32, _mm256_srai_epi32,
     };
     // The 24 taps of phase p as 12 pairs (c[2j], c[2j + 1]) in one i32 each.
     let pair = |p: usize, j: usize| {
@@ -344,29 +370,27 @@ fn oversamp_avx2(
     // Group g: phases p = g + 1 (even lanes) and p + 2 (odd lanes); lane k of block q is
     // output m = 4q + k/2. Loads of 16 i16 at g + 1 + 2j + 16q (j < 12, q < 4): at most
     // 2 + 22 + 48 + 15 = 87 < OVERSAMP_IN = 88; stores of 8 i32 at res[g][8q], q < 4.
-    // SAFETY: every access is in bounds (above); AVX2 is enabled in this function.
-    unsafe {
-        for (g, res) in res.iter_mut().enumerate() {
-            let p = g + 1;
-            let mut acc = [_mm256_set1_epi32(0x2000); 4];
-            for j in 0..12 {
-                let (a, b) = (pair(p, j), pair(p + 2, j));
-                let c = _mm256_setr_epi32(a, b, a, b, a, b, a, b);
-                let base = signal.as_ptr().add(p + 2 * j);
-                for (q, acc) in acc.iter_mut().enumerate() {
-                    let w = _mm256_loadu_si256(base.add(16 * q) as *const __m256i);
-                    *acc = _mm256_add_epi32(*acc, _mm256_madd_epi16(w, c));
-                }
+    for (g, res) in res.iter_mut().enumerate() {
+        let p = g + 1;
+        let mut acc = [_mm256_set1_epi32(0x2000); 4];
+        for j in 0..12 {
+            let (a, b) = (pair(p, j), pair(p + 2, j));
+            let c = _mm256_setr_epi32(a, b, a, b, a, b, a, b);
+            for (q, acc) in acc.iter_mut().enumerate() {
+                let w = ld(signal[p + 2 * j + 16 * q..].first_chunk::<16>().unwrap());
+                *acc = _mm256_add_epi32(*acc, _mm256_madd_epi16(w, c));
             }
-            // shl_int32(s, 2) >> 16 = clamp(s, -2^29, 2^29 - 1) >> 14
-            let (lo, hi) = (
-                _mm256_set1_epi32(-(1 << 29)),
-                _mm256_set1_epi32((1 << 29) - 1),
+        }
+        // shl_int32(s, 2) >> 16 = clamp(s, -2^29, 2^29 - 1) >> 14
+        let (lo, hi) = (
+            _mm256_set1_epi32(-(1 << 29)),
+            _mm256_set1_epi32((1 << 29) - 1),
+        );
+        for (r, acc) in res.as_chunks_mut::<8>().0.iter_mut().zip(&acc) {
+            st(
+                r,
+                _mm256_srai_epi32::<14>(_mm256_min_epi32(_mm256_max_epi32(*acc, lo), hi)),
             );
-            for (q, acc) in acc.iter().enumerate() {
-                let v = _mm256_srai_epi32::<14>(_mm256_min_epi32(_mm256_max_epi32(*acc, lo), hi));
-                _mm256_storeu_si256(res.as_mut_ptr().add(8 * q) as *mut __m256i, v);
-            }
         }
     }
     for (g, res) in res.iter().enumerate() {
@@ -394,34 +418,23 @@ pub(crate) fn phase_conv(code: &mut [i16; L_SUBFR], imp: &[i16; L_SUBFR]) {
 #[target_feature(enable = "avx2")]
 #[inline]
 fn phase_conv_avx2(code: &mut [i16; L_SUBFR], imp: &[i16; L_SUBFR]) {
-    use core::arch::x86_64::{
-        __m256i, _mm256_adds_epi16, _mm256_loadu_si256, _mm256_mulhrs_epi16, _mm256_set1_epi16,
-        _mm256_storeu_si256,
-    };
+    use core::arch::x86_64::{_mm256_adds_epi16, _mm256_mulhrs_epi16, _mm256_set1_epi16};
     let mut code2 = [0i16; 2 * L_SUBFR];
-    // Loads of 16 i16 at imp[16k] and code[16k] (k < 4), at code2[i + 16k] (i < 64: within
-    // 128) and code2[16k], code2[64 + 16k]; stores at the same code2 and code places.
-    // SAFETY: every access is in bounds (above); AVX2 is enabled in this function.
-    unsafe {
-        let ld = |p: *const i16| _mm256_loadu_si256(p as *const __m256i);
-        let t = [0, 1, 2, 3].map(|k| ld(imp.as_ptr().add(16 * k)));
-        for (i, &ci) in code.iter().enumerate() {
-            if ci != 0 {
-                let c = _mm256_set1_epi16(ci);
-                for (k, &tk) in t.iter().enumerate() {
-                    let p = code2.as_mut_ptr().add(i + 16 * k);
-                    let v = _mm256_adds_epi16(ld(p), _mm256_mulhrs_epi16(c, tk));
-                    _mm256_storeu_si256(p as *mut __m256i, v);
-                }
+    // Rows of 64 at code2[i..] (i < 64: within 128), as 4 blocks of 16.
+    let t = core::array::from_fn::<_, 4, _>(|k| ld(imp[16 * k..].first_chunk::<16>().unwrap()));
+    for (i, &ci) in code.iter().enumerate() {
+        if ci != 0 {
+            let c = _mm256_set1_epi16(ci);
+            let row = code2[i..].first_chunk_mut::<L_SUBFR>().unwrap();
+            for (d, &tk) in row.as_chunks_mut::<16>().0.iter_mut().zip(&t) {
+                st(d, _mm256_adds_epi16(ld(d), _mm256_mulhrs_epi16(c, tk)));
             }
         }
-        for k in 0..4 {
-            let v = _mm256_adds_epi16(
-                ld(code2.as_ptr().add(16 * k)),
-                ld(code2.as_ptr().add(64 + 16 * k)),
-            );
-            _mm256_storeu_si256(code.as_mut_ptr().add(16 * k) as *mut __m256i, v);
-        }
+    }
+    let (lo, hi) = code2.as_chunks::<L_SUBFR>().0.split_at(1);
+    let (lo, hi) = (lo[0].as_chunks::<16>().0, hi[0].as_chunks::<16>().0);
+    for ((d, a), b) in code.as_chunks_mut::<16>().0.iter_mut().zip(lo).zip(hi) {
+        st(d, _mm256_adds_epi16(ld(a), ld(b)));
     }
 }
 
@@ -460,18 +473,13 @@ fn norm_lags_avx2(
     use core::arch::x86_64::{
         __m256i, _mm_add_epi32, _mm_cvtsi128_si32, _mm_shuffle_epi32, _mm256_add_epi32,
         _mm256_adds_epi16, _mm256_alignr_epi8, _mm256_castsi256_si128, _mm256_cmpeq_epi16,
-        _mm256_cmpgt_epi16, _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_madd_epi16,
-        _mm256_movemask_epi8, _mm256_mulhi_epi16, _mm256_mullo_epi16, _mm256_or_si256,
-        _mm256_permute2x128_si256, _mm256_set1_epi16, _mm256_setzero_si256, _mm256_slli_epi16,
-        _mm256_srli_epi16, _mm256_storeu_si256, _mm256_unpackhi_epi32, _mm256_unpacklo_epi32,
-        _mm256_xor_si256,
-    };
-    let ld = |a: &[i16; 16]| -> __m256i {
-        // SAFETY: 16 i16 behind a reference; AVX2 is enabled in this function.
-        unsafe { _mm256_loadu_si256(a.as_ptr() as *const __m256i) }
+        _mm256_cmpgt_epi16, _mm256_extracti128_si256, _mm256_madd_epi16, _mm256_movemask_epi8,
+        _mm256_mulhi_epi16, _mm256_mullo_epi16, _mm256_or_si256, _mm256_permute2x128_si256,
+        _mm256_set1_epi16, _mm256_setzero_si256, _mm256_slli_epi16, _mm256_srli_epi16,
+        _mm256_unpackhi_epi32, _mm256_unpacklo_epi32, _mm256_xor_si256,
     };
     let blocks = |a: &[i16; L_SUBFR]| -> [__m256i; 4] {
-        core::array::from_fn(|q| ld(a[16 * q..16 * q + 16].try_into().unwrap()))
+        core::array::from_fn(|q| ld(a[16 * q..].first_chunk::<16>().unwrap()))
     };
     let (x, h) = (blocks(p.xn), blocks(p.h));
     let mut e = blocks(excf);
@@ -527,10 +535,8 @@ fn norm_lags_avx2(
             }
         }
     }
-    for q in 0..4 {
-        let d: &mut [i16; 16] = (&mut excf[16 * q..16 * q + 16]).try_into().unwrap();
-        // SAFETY: 16 i16 behind a reference; AVX2 is enabled in this function.
-        unsafe { _mm256_storeu_si256(d.as_mut_ptr() as *mut __m256i, e[q]) };
+    for (d, &eq) in excf.as_chunks_mut::<16>().0.iter_mut().zip(&e) {
+        st(d, eq);
     }
     done
 }

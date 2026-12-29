@@ -1,6 +1,10 @@
 //! Differential tests of `codebook` against the TS 26.073 reference (`ref26073-sys`;
 //! helpers in `encoder::vs_ref`).
-#![allow(unsafe_code, clippy::too_many_arguments)]
+#![allow(
+    unsafe_code,
+    clippy::undocumented_unsafe_blocks,
+    clippy::too_many_arguments
+)]
 
 use crate::cnst::CodecMode;
 use crate::cnst::L_SUBFR;
@@ -13,21 +17,19 @@ use crate::encoder::codebook::{
 };
 use crate::encoder::vs_ref::CFlag;
 use crate::encoder::vs_ref::refc::*;
-use crate::encoder::vs_ref::tables;
 use crate::encoder::vs_ref::*;
 use crate::testutil::{N, Rng};
 
 /// cbsearch for every mode: indices, code vector, filtered code vector, sharpened h.
 #[test]
-fn cbsearch_matches_c() {
+fn cbsearch_vs_ref() {
     let mut g = Rng::new(8);
-    let mut t = tables();
     for _ in 0..N / 20 {
         let mode = mode_of(&mut g);
         let c = cb_in(&mut g, mode);
         assert_eq!(
             cb_rust(&c),
-            cb_c(&c, &mut t),
+            cb_c(&c),
             "{mode:?} t0 {} sharp {}",
             c.t0,
             c.sharp
@@ -126,7 +128,7 @@ pub(crate) fn tm<const T: usize, const N: usize, const W: usize>(
 
 /// `search_10i40` (MR122) and `search_8i40_portable` (MR102, both widths) vs the C's
 /// `search_10and8i40`, each with both `Pair::best` forms (`L32`).
-fn search_matches_c<const T: usize, const P: usize>(
+fn search_vs_ref<const T: usize, const P: usize>(
     seed: u64,
     rust: impl Fn(&[i16; 40], &[[i16; 40]; 40], &mut [i16; P], &[i16; T], &mut [usize; P]),
 ) {
@@ -160,7 +162,7 @@ fn search_matches_c<const T: usize, const P: usize>(
 /// MR102's `cor_h` (both instances of `cor_h_search_8i40`: 10 lanes and the ±32767 form,
 /// 16 lanes and the multiply form).
 #[test]
-fn cor_h_tm4_matches_c() {
+fn cor_h_tm4_vs_ref() {
     let mut g = Rng::new(21);
     for _ in 0..N {
         let mut h = [0i16; 40];
@@ -187,7 +189,7 @@ fn cor_h_tm4_matches_c() {
 }
 
 #[test]
-fn cor_h_tm_matches_c() {
+fn cor_h_tm_vs_ref() {
     let mut g = Rng::new(26);
     for _ in 0..N / 4 {
         let mut h = [0i16; 40];
@@ -209,7 +211,7 @@ fn cor_h_tm_matches_c() {
 /// the other blocks stay untouched (a 0x5555 fill). Signs ±32767 (as `set_sign`'s) and of
 /// any value.
 #[test]
-fn cor_h_blocks_matches_c() {
+fn cor_h_blocks_vs_ref() {
     let mut g = Rng::new(27);
     for _ in 0..N / 4 {
         let mut h = [0i16; 40];
@@ -271,24 +273,24 @@ fn pm_scale_is_exact() {
 }
 
 #[test]
-fn search_10i40_matches_c() {
-    search_matches_c::<5, 10>(27, |dn, rr, ip, pm, cv| {
+fn search_10i40_vs_ref() {
+    search_vs_ref::<5, 10>(27, |dn, rr, ip, pm, cv| {
         search_10i40(dn, &tm(rr), ip, pm, cv)
     });
-    search_matches_c::<5, 10>(27, |dn, rr, ip, pm, cv| {
+    search_vs_ref::<5, 10>(27, |dn, rr, ip, pm, cv| {
         search_10i40_portable::<false>(dn, &tm(rr), ip, pm, cv)
     });
-    search_matches_c::<5, 10>(27, |dn, rr, ip, pm, cv| {
+    search_vs_ref::<5, 10>(27, |dn, rr, ip, pm, cv| {
         search_10i40_portable::<true>(dn, &tm(rr), ip, pm, cv)
     });
 }
 
 #[test]
-fn search_8i40_matches_c() {
-    search_matches_c::<4, 8>(29, |dn, rr, ip, pm, cv| {
+fn search_8i40_vs_ref() {
+    search_vs_ref::<4, 8>(29, |dn, rr, ip, pm, cv| {
         search_8i40_portable::<10, false>(dn, &tm::<4, 10, 10>(rr), ip, pm, cv)
     });
-    search_matches_c::<4, 8>(29, |dn, rr, ip, pm, cv| {
+    search_vs_ref::<4, 8>(29, |dn, rr, ip, pm, cv| {
         search_8i40_portable::<16, true>(dn, &tm::<4, 10, 16>(rr), ip, pm, cv)
     });
 }
@@ -586,7 +588,7 @@ fn best_is_the_chain_8_10() {
 /// (`signal` edge values, `impulse`'s full-scale `h`) make the sums wrap and `l_shl`
 /// saturate.
 #[test]
-fn cor_h_x_matches_c() {
+fn cor_h_x_vs_ref() {
     let mut g = Rng::new(31);
     for case in 0..N / 2 {
         let (mut x, mut h) = ([0i16; 40], [0i16; 40]);
@@ -642,7 +644,7 @@ fn sign_cor_is_the_operator_chain() {
         let dn: [i16; L_CODE] = core::array::from_fn(|_| g.i16());
         let o = &mut false;
         let want: [i16; L_CODE] = core::array::from_fn(|i| {
-            round(l_shl(l_mac(l_mult(kc, cn[i], o), kd, dn[i], o), 10, o), o)
+            round(l_shl(l_mac(l_mult(kc, cn[i], o), kd, dn[i], o), 10), o)
         });
         assert_eq!(super::super::codebook::sign_cor(kc, &cn, kd, &dn), want);
         clamped += want
@@ -657,7 +659,7 @@ fn sign_cor_is_the_operator_chain() {
 /// C, both track layouts: speech-like `dn`/`cn`; full-scale ones (-32768, the energy sum
 /// and `L_mac` saturate, the flag); constant ones (equal `en`: ties in the track maxima).
 #[test]
-fn set_sign12k2_matches_c() {
+fn set_sign12k2_vs_ref() {
     let mut g = Rng::new(30);
     let (mut sat, mut ties, mut lmac) = (0, 0, 0);
     for n in 0..N {
@@ -829,7 +831,7 @@ pub(crate) fn cb_in(g: &mut Rng, mode: CodecMode) -> CbIn {
     }
 }
 
-fn cb_c(c: &CbIn, t: &mut CommonAmrTbls) -> CbOut {
+fn cb_c(c: &CbIn) -> CbOut {
     let (mut x, mut res2, mut ch) = (c.x, c.res2, c.hvec);
     let (mut cc, mut cy, mut ca) = ([0i16; L_SUBFR], [0i16; L_SUBFR], [0i16; 10]);
     let mut anap = ca.as_mut_ptr();
@@ -847,7 +849,6 @@ fn cb_c(c: &CbIn, t: &mut CommonAmrTbls) -> CbOut {
             &mut anap,
             c.mode as i32,
             c.sub_nr as i16,
-            t,
             &mut o,
         )
     };

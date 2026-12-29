@@ -41,11 +41,28 @@ impl Rng {
     pub fn shift(&mut self) -> i16 {
         (self.u64() % 81) as i16 - 40
     }
+    /// Uniform-ish in `0..n` (`n > 0`).
+    #[allow(dead_code)] // the integration tests' (`#[path]`)
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.u64() % n
+    }
+    /// True `percent` times in 100.
+    #[allow(dead_code)] // the integration tests' (`#[path]`)
+    pub fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
 }
 
-/// Runs `f` on the TS 26.173 reference holding its lock (its overflow flag is global).
-#[cfg(all(test, oracle))]
-pub fn with_ref<T>(f: impl FnOnce() -> T) -> T {
-    let _l = ref26173_sys::lock();
-    f()
+/// Number of random cases per differential test.
+pub const N: usize = cases(200_000);
+
+/// `n` random cases per test, or `n / 1000` (at least 16) under Miri (`just miri`), which
+/// interprets every instruction.
+#[allow(dead_code)] // not every test build uses it
+pub const fn cases(n: usize) -> usize {
+    if cfg!(miri) {
+        if n / 1000 > 16 { n / 1000 } else { 16 }
+    } else {
+        n
+    }
 }

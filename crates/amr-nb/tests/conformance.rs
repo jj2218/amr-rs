@@ -1,22 +1,16 @@
 //! Decoder conformance against the official 3GPP TS 26.074 test vectors (`just vectors`).
-#![allow(unsafe_code)] // FFI to the C oracle
+#![allow(unsafe_code, clippy::undocumented_unsafe_blocks)] // opencore's bit-order tables (C statics)
 
 mod common;
 
 use common::{
-    COD_FRAME, Case, EncCase, L_FRAME, MAX_SERIAL_SIZE, run_all, run_all_enc, run_all_sync,
+    COD_FRAME, Case, EncCase, L_FRAME, MAX_SERIAL_SIZE, Mode, run_all, run_all_enc, run_all_sync,
 };
-use std::ptr::null_mut;
 
-use opencore_sys as _;
 use opencore_sys::{
-    AMRDecode, AMREncode, AMREncodeExit, AMREncodeInit, AMREncodeReset, GSMDecodeFrameExit,
-    GSMInitDecode, Speech_Decode_Frame_reset, bitno_MR59, bitno_MR67, bitno_MR74, bitno_MR102,
-    bitno_MR122, bitno_MR475, bitno_MR515, bitno_MR795, prmnofsf,
+    ETS_WORDS, NbDecoder, NbEncoder, bitno_MR59, bitno_MR67, bitno_MR74, bitno_MR102, bitno_MR122,
+    bitno_MR475, bitno_MR515, bitno_MR795, prmnofsf,
 };
-
-const ETS: i32 = 0; // decoder input format
-const AMR_TX_ETS: i16 = 2; // encoder output format
 
 /// Decoder homing frame per mode: the encoder's output for an encoder homing frame
 /// (160 × 0x0008) from the reset state (TS 26.073 §homing), plus the number of bits that
@@ -36,23 +30,9 @@ fn dhf() -> Vec<([i16; MAX_SERIAL_SIZE], usize)> {
     };
     (0..8)
         .map(|mode| {
-            let (mut enc, mut sid) = (null_mut(), null_mut());
             let mut ehf = [0x0008i16; L_FRAME];
-            let mut out = [0i16; 1 + MAX_SERIAL_SIZE + 1];
-            let mut ft = 0;
-            unsafe {
-                AMREncodeInit(&mut enc, &mut sid, 0);
-                AMREncode(
-                    enc,
-                    sid,
-                    mode,
-                    ehf.as_mut_ptr(),
-                    out.as_mut_ptr().cast(),
-                    &mut ft,
-                    AMR_TX_ETS,
-                );
-                AMREncodeExit(&mut enc, &mut sid);
-            }
+            let mut out = [0i16; ETS_WORDS];
+            NbEncoder::new(false).encode_ets(mode, &mut ehf, &mut out);
             let first: i16 = bitno[mode as usize][..unsafe { prmnofsf[mode as usize] } as usize]
                 .iter()
                 .sum();
@@ -72,65 +52,34 @@ fn c_oracle_with_homing_is_bit_exact() {
 }
 
 fn c_decode(case: &Case, dhf: &[([i16; MAX_SERIAL_SIZE], usize)]) -> Vec<i16> {
-    {
-        let mut st = null_mut();
-        unsafe { GSMInitDecode(&mut st, null_mut()) };
-        let mut out = Vec::with_capacity(case.frames.len() * L_FRAME);
-        let (mut reset_old, mut prev_mode) = (true, 0i16);
-        for f in &case.frames {
-            let mode = if f.rx_type == common::rx::NO_DATA {
-                prev_mode
-            } else {
-                f.mode
-            };
-            prev_mode = mode;
-            let (pattern, first) = &dhf[mode as usize];
-            let mut reset = reset_old && f.bits[..*first] == pattern[..*first];
-            let mut pcm = [0i16; L_FRAME];
-            if reset && reset_old {
-                pcm = [0x0008; L_FRAME];
-            } else {
-                let mut ets = [0i16; MAX_SERIAL_SIZE + 2];
-                ets[0] = f.rx_type;
-                ets[1..=MAX_SERIAL_SIZE].copy_from_slice(&f.bits);
-                ets[MAX_SERIAL_SIZE + 1] = f.mode;
-                unsafe { AMRDecode(st, 0, ets.as_mut_ptr().cast(), pcm.as_mut_ptr(), ETS) };
-            }
-            if !reset_old {
-                reset = f.bits == *pattern;
-            }
-            if reset {
-                unsafe { Speech_Decode_Frame_reset(st) };
-            }
-            reset_old = reset;
-            out.extend_from_slice(&pcm);
+    let mut dec = NbDecoder::new();
+    let mut out = Vec::with_capacity(case.frames.len() * L_FRAME);
+    let (mut reset_old, mut prev_mode) = (true, 0i16);
+    for f in &case.frames {
+        let mode = f.mode.map_or(prev_mode, |m| m as i16);
+        prev_mode = mode;
+        let (pattern, first) = &dhf[mode as usize];
+        let mut reset = reset_old && f.bits[..*first] == pattern[..*first];
+        let mut pcm = [0i16; L_FRAME];
+        if reset && reset_old {
+            pcm = [0x0008; L_FRAME];
+        } else {
+            let mut ets = [0i16; ETS_WORDS];
+            ets[0] = f.frame_type as i16;
+            ets[1..=MAX_SERIAL_SIZE].copy_from_slice(&f.bits);
+            ets[MAX_SERIAL_SIZE + 1] = f.mode.map_or(-1, |m| m as i16);
+            dec.decode_ets(&mut ets, &mut pcm);
         }
-        unsafe { GSMDecodeFrameExit(&mut st) };
-        out
+        if !reset_old {
+            reset = f.bits == *pattern;
+        }
+        if reset {
+            dec.reset();
+        }
+        reset_old = reset;
+        out.extend_from_slice(&pcm);
     }
-}
-
-fn rx_type(t: i16) -> amr_nb::RxFrameType {
-    use amr_nb::RxFrameType::*;
-    [
-        SpeechGood,
-        SpeechDegraded,
-        Onset,
-        SpeechBad,
-        SidFirst,
-        SidUpdate,
-        SidBad,
-        NoData,
-    ][t as usize]
-}
-
-fn mode(m: i16) -> amr_nb::Mode {
-    use amr_nb::Mode::*;
-    // NO_DATA frames carry -1; the decoder ignores the mode for them.
-    [MR475, MR515, MR59, MR67, MR74, MR795, MR102, MR122]
-        .get(m as usize)
-        .copied()
-        .unwrap_or(MR475)
+    out
 }
 
 /// The Rust decoder (homing built in) against the official vectors.
@@ -144,7 +93,13 @@ fn rust_decode(case: &Case) -> Vec<i16> {
     let mut out = Vec::with_capacity(case.frames.len() * L_FRAME);
     let mut pcm = [0i16; L_FRAME];
     for f in &case.frames {
-        dec.decode(rx_type(f.rx_type), mode(f.mode), &f.bits, &mut pcm);
+        // (NO_DATA frames carry no mode; the decoder ignores it for them)
+        dec.decode(
+            f.frame_type,
+            f.mode.unwrap_or(Mode::MR475),
+            &f.bits,
+            &mut pcm,
+        );
         out.extend_from_slice(&pcm);
     }
     out
@@ -184,8 +139,8 @@ fn rust_decoder_via_rfc4867_is_bit_exact() {
                 .frames
                 .iter()
                 .map(|f| rfc4867::Frame {
-                    frame_type: rx_type(f.rx_type),
-                    mode: mode(f.mode),
+                    frame_type: f.frame_type,
+                    mode: f.mode.unwrap_or(Mode::MR475),
                     bits: f.bits,
                 })
                 .collect();
@@ -221,37 +176,20 @@ fn c_encoder_oracle_with_homing_is_bit_exact() {
 
 /// The C encoder with homing over `input` (linear, whole frames), one requested mode per frame.
 fn c_encode(dtx: bool, modes: &[i16], input: &[i16]) -> Vec<[i16; COD_FRAME]> {
-    {
-        {
-            let (mut enc, mut sid) = (null_mut(), null_mut());
-            unsafe { AMREncodeInit(&mut enc, &mut sid, dtx as i32) };
-            let mut out = Vec::new();
-            for (pcm, &mode) in input.as_chunks::<L_FRAME>().0.iter().zip(modes) {
-                let mut speech = *pcm; // C overwrites its input
-                let mut ets = [0i16; MAX_SERIAL_SIZE + 2];
-                let mut ft = 0;
-                unsafe {
-                    AMREncode(
-                        enc,
-                        sid,
-                        mode as i32,
-                        speech.as_mut_ptr(),
-                        ets.as_mut_ptr().cast(),
-                        &mut ft,
-                        AMR_TX_ETS,
-                    );
-                }
-                let mut cod = [0i16; COD_FRAME];
-                cod[..MAX_SERIAL_SIZE + 2].copy_from_slice(&ets);
-                out.push(cod);
-                if is_ehf(pcm) {
-                    unsafe { AMREncodeReset(enc, sid) };
-                }
-            }
-            unsafe { AMREncodeExit(&mut enc, &mut sid) };
-            out
+    let mut enc = NbEncoder::new(dtx);
+    let mut out = Vec::new();
+    for (pcm, &mode) in input.as_chunks::<L_FRAME>().0.iter().zip(modes) {
+        let mut speech = *pcm; // C overwrites its input
+        let mut ets = [0i16; ETS_WORDS];
+        enc.encode_ets(mode as i32, &mut speech, &mut ets);
+        let mut cod = [0i16; COD_FRAME];
+        cod[..MAX_SERIAL_SIZE + 2].copy_from_slice(&ets);
+        out.push(cod);
+        if is_ehf(pcm) {
+            enc.reset();
         }
     }
+    out
 }
 
 /// `.COD` words of one encoder output frame.
@@ -295,7 +233,7 @@ fn rust_encode(vad: u8, modes: &[i16], input: &[i16]) -> Vec<[i16; COD_FRAME]> {
         .0
         .iter()
         .zip(modes)
-        .map(|(pcm, &m)| cod_frame(&enc.encode(mode(m), pcm)))
+        .map(|(pcm, &m)| cod_frame(&enc.encode(Mode::ALL[m as usize], pcm)))
         .collect()
 }
 

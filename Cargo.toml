@@ -10,18 +10,27 @@ license = "Apache-2.0"
 repository = "https://github.com/jj2218/amr-rs"
 
 [workspace.lints.rust]
-# Safe by default. Only the AVX2 dispatch (each codec's src/simd.rs) and cfg(test) C oracles opt in.
+# Safe by default. Only each codec's src/simd.rs (the only non-test module) and cfg(test) C
+# oracles opt in.
 unsafe_code = "deny"
 missing_docs = "warn"
 # Every public type: `Debug` (API guideline C-DEBUG), so a user's `#[derive(Debug)]` compiles.
 missing_debug_implementations = "warn"
-# `--cfg portable` compiles out every crate's AVX2 dispatch (`src/simd.rs`);
-# `--cfg amr_nb_arrays` (AMR-NB) runs its SSE2 kernels' array forms (the non-x86 bodies) on x86; `just test`.
+# `--cfg portable` compiles out every runtime dispatch (the AVX2 copies in `src/simd.rs`);
+# with it, `--cfg no_intrinsics` also the baseline kernels (AMR-NB: SSE2; LC3: SSE2, NEON): their portable
+# bodies run (`just test`; alone it leaves the AVX2 dispatch in).
 # `--cfg codec_stages`: each codec's stage timers (`BENCH=stages just bench`).
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(portable)", "cfg(amr_nb_arrays)", "cfg(codec_stages)", "cfg(oracle)", "cfg(fuzzing)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(portable)", "cfg(no_intrinsics)", "cfg(codec_stages)", "cfg(oracle)", "cfg(fuzzing)"] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+# Every `unsafe` block says why it holds (`// SAFETY:`).
+undocumented_unsafe_blocks = "warn"
+# Public API docs: every `Result` says when it errs (`# Errors`), every possible panic (`# Panics`).
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+# A pure public fn or constructor whose result is dropped is a bug (`#[must_use]`).
+must_use_candidate = "warn"
 
 # Tests run optimised: the debug passes ran the conformance vectors at -O0 (~6.5 min each).
 # Overflow checks and debug assertions stay on (they are separate settings).

@@ -1,12 +1,12 @@
 [package]
 name = "amr-nb"
-version = "0.2.4"
+version = "0.2.5"
 description = "Pure-Rust, bit-exact AMR-NB (3GPP TS 26.073) speech codec: encoder, decoder, DTX, RFC 4867 packing"
 keywords = ["amr", "amr-nb", "speech", "codec", "3gpp"]
 categories = ["multimedia::audio", "multimedia::encoding", "encoding"]
 readme = "README.md"
-# The tests and benches need the C oracles and vectors (dev-only path crates): not packaged.
-exclude = ["tests/", "benches/"]
+# the oracle tests (C dev-dependencies, 3GPP vectors) stay home; robust.rs and reset.rs ship
+exclude = ["tests/conformance.rs", "tests/common/", "benches/"]
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

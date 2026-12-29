@@ -82,11 +82,13 @@ impl Mode {
     ];
 
     /// The mode with TS 26.173 number `n` (0..=8).
+    #[must_use]
     pub fn from_index(n: usize) -> Option<Mode> {
         Self::ALL.get(n).copied()
     }
 
     /// Serial bits in a speech frame of this mode.
+    #[must_use]
     pub fn bits(self) -> usize {
         crate::tables::AMR_WB_COMPRESSED[self as usize] as usize
     }

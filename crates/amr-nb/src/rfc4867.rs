@@ -9,10 +9,10 @@
 //! decoders don't use them).
 //!
 //! ```
-//! use amr_nb::{Decoder, rfc4867};
+//! use amr_nb::{Decoder, L_FRAME, rfc4867};
 //! # let file = rfc4867::write_storage(&[rfc4867::Frame::no_data()]).unwrap();
 //! let mut dec = Decoder::new();
-//! let mut pcm = [0i16; 160];
+//! let mut pcm = [0i16; L_FRAME];
 //! for f in rfc4867::read_storage(&file)? {
 //!     let f = f?; // frames before a bad one are still delivered
 //!     dec.decode(f.frame_type, f.mode, &f.bits, &mut pcm);
@@ -31,7 +31,7 @@ const FT_NO_DATA: u8 = 15;
 const CMR_NONE: u32 = 15;
 
 /// One frame in the decoder's terms: the arguments of [`crate::Decoder::decode`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Frame {
     /// Receive type. Reading yields `SpeechGood`/`SpeechBad`, `SidFirst`/`SidUpdate`/`SidBad`
     /// (`*Bad` when the frame's quality bit Q is 0) or `NoData`.
@@ -45,6 +45,7 @@ pub struct Frame {
 
 impl Frame {
     /// A `NoData` frame (nothing received).
+    #[must_use]
     pub fn no_data() -> Self {
         Self {
             frame_type: RxFrameType::NoData,
@@ -55,7 +56,7 @@ impl Frame {
 }
 
 /// RTP payload layout, negotiated out of band (SDP `octet-align=1` or not).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Packing {
     /// Every header field and frame padded to whole octets (`octet-align=1`).
     OctetAligned,
@@ -64,7 +65,7 @@ pub enum Packing {
 }
 
 /// Why packed data could not be read or written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Error {
     /// The file doesn't start with `#!AMR\n` (multi-channel files are not supported).
     BadMagic,
@@ -96,12 +97,16 @@ impl std::error::Error for Error {}
 /// continues; a truncated frame or a frame of unknown size (types 12..=14) ends the stream
 /// with its error.
 ///
+/// # Errors
+///
+/// [`Error::BadMagic`] if `data` doesn't start with the magic; then per frame, as above.
+///
 /// ```no_run
-/// use amr_nb::{Decoder, MAX_SERIAL_SIZE, Mode, RxFrameType, rfc4867};
+/// use amr_nb::{Decoder, L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType, rfc4867};
 ///
 /// let file = std::fs::read("speech.amr")?;
 /// let mut dec = Decoder::new();
-/// let mut pcm = [0i16; 160];
+/// let mut pcm = [0i16; L_FRAME];
 /// for frame in rfc4867::read_storage(&file)? {
 ///     match frame {
 ///         Ok(f) => dec.decode(f.frame_type, f.mode, &f.bits, &mut pcm),
@@ -140,6 +145,10 @@ pub fn read_storage(data: &[u8]) -> Result<impl Iterator<Item = Result<Frame, Er
 }
 
 /// Writes a single-channel `.amr` file.
+///
+/// # Errors
+///
+/// [`Error::NotPackable`] for an `Onset` or `SpeechDegraded` frame.
 pub fn write_storage(frames: &[Frame]) -> Result<Vec<u8>, Error> {
     let mut w = BitWriter::default();
     w.out.extend_from_slice(STORAGE_MAGIC);
@@ -155,6 +164,11 @@ pub fn write_storage(frames: &[Frame]) -> Result<Vec<u8>, Error> {
 /// Reads one RTP payload: the codec mode request (`None` = no request; invalid values are
 /// ignored, RFC 4867 §4.3.1) and the frames, in order. The whole payload is validated first;
 /// octets after the last frame are ignored.
+///
+/// # Errors
+///
+/// [`Error::Truncated`] if the payload ends inside its header or a frame;
+/// [`Error::UnsupportedFrameType`] for a frame of type 9..=14 (discard the packet).
 pub fn read_rtp(
     payload: &[u8],
     packing: Packing,
@@ -211,12 +225,16 @@ pub fn read_rtp(
 /// Writes one RTP payload carrying `frames` (at least one) and the codec mode request `cmr`
 /// (`None`: no request).
 ///
+/// # Errors
+///
+/// [`Error::NotPackable`] for no frames, or an `Onset` or `SpeechDegraded` one.
+///
 /// ```
-/// use amr_nb::{Encoder, Dtx, Mode, rfc4867::{self, Packing}};
+/// use amr_nb::{Dtx, Encoder, L_FRAME, Mode, rfc4867::{self, Packing}};
 ///
 /// // Three 20 ms frames per packet, asking the far end to send 7.4 kbit/s.
 /// let mut enc = Encoder::new(Dtx::Off);
-/// let frames: Vec<_> = (0..3).map(|_| enc.encode(Mode::MR122, &[0; 160])).collect();
+/// let frames: Vec<_> = (0..3).map(|_| enc.encode(Mode::MR122, &[0; L_FRAME])).collect();
 /// let payload = rfc4867::write_rtp(Some(Mode::MR74), &frames, Packing::BandwidthEfficient)?;
 ///
 /// let (cmr, received) = rfc4867::read_rtp(&payload, Packing::BandwidthEfficient)?;
@@ -645,21 +663,11 @@ mod tests {
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
 mod vs_c {
     use super::*;
     use crate::Decoder;
     use crate::testutil::Rng;
-    use opencore_sys::{
-        Decoder_Interface_Decode, Decoder_Interface_exit, Decoder_Interface_init,
-        Encoder_Interface_Encode, Encoder_Interface_exit, Encoder_Interface_init,
-    };
-    use std::ptr::null_mut;
-
-    use opencore_sys::{
-        AMRDecode, AMREncode, AMREncodeExit, AMREncodeInit, GSMDecodeFrameExit, GSMInitDecode,
-    };
-    const AMR_TX_ETS: i16 = 2;
+    use opencore_sys::{ETS_WORDS, MimeDecoder, MimeEncoder, NbDecoder, NbEncoder};
 
     /// Speech-like bursts alternating with near-silence, so DTX produces SID and NO_DATA frames.
     fn signal(g: &mut Rng, frame: usize) -> [i16; 160] {
@@ -680,29 +688,17 @@ mod vs_c {
     /// (as our `Frame`) and its packed `Encoder_Interface_Encode` output.
     fn opencore_stream(frames: usize) -> Vec<(Frame, Vec<u8>)> {
         let mut g = Rng::new(26_101);
-        let (mut enc, mut sid) = (null_mut(), null_mut());
+        let mut enc = NbEncoder::new(true);
+        let mut packed_enc = MimeEncoder::new(true);
         let mut v = Vec::with_capacity(frames);
-        unsafe {
-            AMREncodeInit(&mut enc, &mut sid, 1);
-            let packed_enc = Encoder_Interface_init(1);
+        {
             for n in 0..frames {
                 let mode = ((n / 3) % 8) as i32;
                 let pcm = signal(&mut g, n);
-                let mut ets = [0i16; MAX_SERIAL_SIZE + 2];
-                let (mut a, mut ft) = (pcm, 0);
-                AMREncode(
-                    enc,
-                    sid,
-                    mode,
-                    a.as_mut_ptr(),
-                    ets.as_mut_ptr().cast(),
-                    &mut ft,
-                    AMR_TX_ETS,
-                );
-                let mut packed = [0u8; 64];
-                let b = pcm; // the C overwrites its "const" input
-                let len =
-                    Encoder_Interface_Encode(packed_enc, mode, b.as_ptr(), packed.as_mut_ptr(), 0);
+                let mut ets = [0i16; ETS_WORDS];
+                let mut a = pcm;
+                enc.encode_ets(mode, &mut a, &mut ets);
+                let packed = packed_enc.encode(mode, &pcm);
                 let mut f = Frame::no_data();
                 f.frame_type = match ets[0] {
                     0 => RxFrameType::SpeechGood,
@@ -715,10 +711,8 @@ mod vs_c {
                     f.mode = Mode::ALL[ets[MAX_SERIAL_SIZE + 1] as usize];
                     f.bits.copy_from_slice(&ets[1..=MAX_SERIAL_SIZE]);
                 }
-                v.push((f, packed[..len as usize].to_vec()));
+                v.push((f, packed));
             }
-            Encoder_Interface_exit(packed_enc);
-            AMREncodeExit(&mut enc, &mut sid);
         }
         let count = |t| v.iter().filter(|(f, _)| f.frame_type == t).count();
         for t in [
@@ -762,16 +756,13 @@ mod vs_c {
         let ours = super::tests::storage(&file).unwrap();
         assert_eq!(ours.len(), frames.len());
         let mut dec = Decoder::new();
-        let st = unsafe { Decoder_Interface_init() };
+        let mut c_dec = MimeDecoder::new();
         for (i, (packed, f)) in frames.iter().zip(&ours).enumerate() {
-            let mut buf = [0u8; 64]; // opencore reads a fixed size per frame type
-            buf[..packed.len()].copy_from_slice(packed);
             let (mut c, mut r) = ([0i16; 160], [0i16; 160]);
-            unsafe { Decoder_Interface_Decode(st, buf.as_ptr(), c.as_mut_ptr(), 0) };
+            c_dec.decode(packed, &mut c);
             dec.decode(f.frame_type, f.mode, &f.bits, &mut r);
             assert_eq!(r, c, "frame {i}: {:?} {:?}", f.frame_type, f.mode);
         }
-        unsafe { Decoder_Interface_exit(st) };
         frames.len()
     }
 
@@ -790,24 +781,17 @@ mod vs_c {
         let file = [STORAGE_MAGIC.as_slice(), &frames.concat()].concat();
         let ours = super::tests::storage(&file).unwrap();
         assert_eq!(ours.len(), frames.len());
-        let st = unsafe { Decoder_Interface_init() };
-        let mut ets_st = std::ptr::null_mut();
-        unsafe { GSMInitDecode(&mut ets_st, std::ptr::null_mut()) };
+        let mut c_dec = MimeDecoder::new();
+        let mut ets_dec = NbDecoder::new();
         for (i, (packed, f)) in frames.iter().zip(&ours).enumerate() {
-            let mut buf = [0u8; 64]; // opencore reads a fixed size per frame type
-            buf[..packed.len()].copy_from_slice(packed);
             let (mut c, mut r) = ([0i16; 160], [0i16; 160]);
-            unsafe { Decoder_Interface_Decode(st, buf.as_ptr(), c.as_mut_ptr(), 0) };
-            let mut ets = [0i16; MAX_SERIAL_SIZE + 2];
+            c_dec.decode(packed, &mut c);
+            let mut ets = [0i16; ETS_WORDS];
             ets[0] = f.frame_type as i16;
             ets[1..=MAX_SERIAL_SIZE].copy_from_slice(&f.bits);
             ets[MAX_SERIAL_SIZE + 1] = f.mode as i16;
-            unsafe { AMRDecode(ets_st, 0, ets.as_mut_ptr().cast(), r.as_mut_ptr(), 0) };
+            ets_dec.decode_ets(&mut ets, &mut r);
             assert_eq!(r, c, "frame {i}: {:?} {:?}", f.frame_type, f.mode);
-        }
-        unsafe {
-            Decoder_Interface_exit(st);
-            GSMDecodeFrameExit(&mut ets_st);
         }
         frames.len()
     }
@@ -834,7 +818,7 @@ mod vs_c {
     #[test]
     fn opencore_ignores_the_quality_bit() {
         let mut g = Rng::new(11);
-        let (good, bad) = unsafe { (Decoder_Interface_init(), Decoder_Interface_init()) };
+        let (mut good, mut bad) = (MimeDecoder::new(), MimeDecoder::new());
         let mut differs_in_rust = 0;
         let (mut dg, mut db) = (Decoder::new(), Decoder::new());
         for _ in 0..500 {
@@ -851,7 +835,7 @@ mod vs_c {
                 .concat(),
             )
             .unwrap();
-            unsafe { Decoder_Interface_Decode(good, buf.as_ptr(), a.as_mut_ptr(), 0) };
+            good.decode(&buf, &mut a);
             buf[0] = ft << 3;
             let fb = super::tests::storage(
                 &[
@@ -861,14 +845,13 @@ mod vs_c {
                 .concat(),
             )
             .unwrap();
-            unsafe { Decoder_Interface_Decode(bad, buf.as_ptr(), b.as_mut_ptr(), 0) };
+            bad.decode(&buf, &mut b);
             assert_eq!(a, b, "FT {ft}");
             let (mut ra, mut rb) = ([0i16; 160], [0i16; 160]);
             dg.decode(fg[0].frame_type, fg[0].mode, &fg[0].bits, &mut ra);
             db.decode(fb[0].frame_type, fb[0].mode, &fb[0].bits, &mut rb);
             differs_in_rust += usize::from(ra != rb);
         }
-        unsafe { (Decoder_Interface_exit(good), Decoder_Interface_exit(bad)) };
         assert!(
             differs_in_rust > 400,
             "Rust conceals Q = 0 frames ({differs_in_rust}/500 differ)"
@@ -879,13 +862,12 @@ mod vs_c {
     /// caller's PCM buffer untouched, with no way to tell (the function returns `void`).
     #[test]
     fn opencore_leaves_pcm_unwritten_for_unsupported_frame_types() {
-        let st = unsafe { Decoder_Interface_init() };
+        let mut c_dec = MimeDecoder::new();
         for ft in 9..=14u8 {
             let buf = [ft << 3 | 4; 64];
             let mut pcm = [0x5555i16; 160];
-            unsafe { Decoder_Interface_Decode(st, buf.as_ptr(), pcm.as_mut_ptr(), 0) };
+            c_dec.decode(&buf, &mut pcm);
             assert_eq!(pcm, [0x5555; 160], "FT {ft}");
         }
-        unsafe { Decoder_Interface_exit(st) };
     }
 }

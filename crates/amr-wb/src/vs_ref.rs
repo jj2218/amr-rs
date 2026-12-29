@@ -5,19 +5,20 @@
 #![allow(unsafe_code)]
 
 use crate::basic_op::*;
+use crate::encoder::ops::{abs_s, div_32, log2, shr};
 use crate::excitation::{agc2_amr_wb, phase_dispersion, pred_lt4};
 use crate::lpc::{isf_isp, isp_az};
 use crate::synthesis::*;
-use crate::testutil::{Rng, with_ref};
+use crate::testutil::{N, Rng};
+use ref26173_sys::with_ref;
 
 use ref26173_sys::{
-    refwb_Deemph_32, refwb_Dot_product12, refwb_Filt_6k_7k, refwb_Filt_7k, refwb_HP50_12k8,
-    refwb_HP400_12k8, refwb_Isf_isp, refwb_Isp_Az, refwb_L_shl, refwb_L_shr, refwb_L_shr_r,
-    refwb_Oversamp_16k, refwb_Phase_dispersion, refwb_Pow2, refwb_Pred_lt4, refwb_Syn_filt,
-    refwb_Syn_filt_32, refwb_agc2, refwb_norm_l, refwb_norm_s, refwb_round, refwb_shl,
+    refwb_Deemph_32, refwb_Div_32, refwb_Dot_product12, refwb_Filt_6k_7k, refwb_Filt_7k,
+    refwb_HP50_12k8, refwb_HP400_12k8, refwb_Isf_isp, refwb_Isp_Az, refwb_L_shl, refwb_L_shr,
+    refwb_L_shr_r, refwb_Log2, refwb_Mpy_32_16, refwb_Oversamp_16k, refwb_Phase_dispersion,
+    refwb_Pow2, refwb_Pred_lt4, refwb_Syn_filt, refwb_Syn_filt_32, refwb_agc2, refwb_div_s,
+    refwb_norm_l, refwb_norm_s, refwb_round, refwb_shl, refwb_shr,
 };
-
-const N: usize = 50_000;
 
 #[test]
 fn operators_match_reference() {
@@ -36,6 +37,24 @@ fn operators_match_reference() {
                 assert_eq!(normalize_amr_wb(x), refwb_norm_l(x), "norm_l({x})");
                 let (e, f) = ((r.u64() % 64) as i16 - 16, a & 0x7fff);
                 assert_eq!(power_of_2(e, f), refwb_Pow2(e, f), "Pow2({e}, {f})");
+                // the encoder's (`encoder::ops`)
+                let b = r.i16();
+                assert_eq!(shr(a, n), refwb_shr(a, n), "shr {a} {n}");
+                let (hi, lo) = int32_to_dpf(x);
+                assert_eq!(mpy_dpf_32_16(hi, lo, a), refwb_Mpy_32_16(hi, lo, a));
+                if x > 0 {
+                    let (mut e, mut f) = (0, 0);
+                    refwb_Log2(x, &mut e, &mut f);
+                    assert_eq!(log2(x), (e, f), "Log2 {x}");
+                    // Div_32: numerator below a normalised denominator
+                    let d = x | 0x4000_0000;
+                    let (dh, dl) = int32_to_dpf(d);
+                    let num = (r.u64() % d as u64) as i32;
+                    assert_eq!(div_32(num, dh, dl), refwb_Div_32(num, dh, dl), "Div_32");
+                }
+                let (p, q) = (abs_s(a), abs_s(b).max(1));
+                let (p, q) = (p.min(q), p.max(q));
+                assert_eq!(div_16by16(p, q), refwb_div_s(p, q), "div_s {p} {q}");
             }
         }
     });

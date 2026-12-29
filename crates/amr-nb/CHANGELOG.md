@@ -3,6 +3,25 @@
 One section per release, newest first. The release commit in the repository carries the
 section of each crate it releases.
 
+## 0.2.5 (2026-12-29)
+Fixed
+- The output differed from TS 26.073 in four rare cases, where the port had opencore-amr's
+  arithmetic instead of the reference's; the 3GPP test vectors reach none of them:
+  - Decoder: after more than 164 s of steady sound, the smoothing of the code gain was lost at
+    the next change of sound (4.75 to 6.7 and 10.2 kbit/s).
+  - Encoder: a few steady tones together (prediction coefficients of 8.0 and more).
+  - Encoder: loud sound in two bands with an empty gap between them (taken for a resonance).
+  - Encoder at 4.75 kbit/s: some full-scale square waves (another gain index).
+
+  Streams made by earlier versions stay valid, and either side works with any other version.
+- An LSF weight was off by 8 at one exact distance; no input is known where that changes the
+  output.
+
+Added
+- `Hash` for `RxFrameType`, `Dtx`, `Frame`, `Packing` and `Error`; `#[must_use]` where
+  ignoring the result is a mistake.
+- The crate ships the tests that need no C code.
+
 ## 0.2.4 (2026-12-09)
 Fixed
 - On 32-bit x86 without SSE2 (x87 floats) the encoder's output differed from every other

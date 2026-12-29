@@ -1,6 +1,10 @@
 //! Differential tests of `lpc` against the TS 26.073 reference (`ref26073-sys`;
 //! helpers in `encoder::vs_ref`).
-#![allow(unsafe_code, clippy::too_many_arguments)]
+#![allow(
+    unsafe_code,
+    clippy::undocumented_unsafe_blocks,
+    clippy::too_many_arguments
+)]
 
 use crate::cnst::MP1;
 use crate::cnst::{CodecMode, M};
@@ -22,7 +26,7 @@ use ref26073_sys::with_ref;
 /// Autocorr alone around its overflow test: energies just below, at and above 2^31 (the C
 /// stops adding at the first negative sum), -32768 samples, loud and quiet signals.
 #[test]
-fn autocorr_matches_c() {
+fn autocorr_vs_ref() {
     let wins: [&[i16; L_WINDOW]; 3] = [&WINDOW_200_40, &WINDOW_160_80, &WINDOW_232_8];
     let mut g = Rng::new(29);
     let mut n_ov = 0;
@@ -156,7 +160,7 @@ type VqCase<const D: usize> = (&'static [i16], [&'static [i16]; D], i16, bool);
 
 /// Autocorr → Lag_window → Levinson (stateful over a signal sequence) on all three windows.
 #[test]
-fn lp_analysis_matches_c() {
+fn lp_analysis_vs_ref() {
     let wins: [&[i16; L_WINDOW]; 3] = [&WINDOW_200_40, &WINDOW_160_80, &WINDOW_232_8];
     let mut g = Rng::new(3);
     let (mut rs, mut cs) = (LevinsonState::default(), LevinsonState::default().old_a);
@@ -178,7 +182,7 @@ fn lp_analysis_matches_c() {
             )
         };
         assert_eq!((rn, rh, rl), (cn, ch, cl), "Autocorr {x:?}");
-        lag_window(M, &mut rh, &mut rl, &mut ov);
+        lag_window(M, &mut rh, &mut rl);
         unsafe { c_lag_window(M as i16, ch.as_mut_ptr(), cl.as_mut_ptr(), &mut o) };
         assert_eq!((rh, rl), (ch, cl), "Lag_window");
         let (mut ra, mut ca, mut rrc, mut crc) = ([0i16; MP1], [0i16; MP1], [0i16; 4], [0i16; 4]);
@@ -201,18 +205,18 @@ fn lp_analysis_matches_c() {
 /// own f1/f2 (realistic), and full-scale random coefficients (wrapping sums, saturated
 /// outputs). Az_lsp's diff alone can't see it: a low-bit change rarely moves a root.
 #[test]
-fn chebps_matches_c() {
+fn chebps_vs_opencore() {
     use crate::basic_op::{l_extract, l_mac, l_msu, l_mult, mpy_32_16};
     // Whether TS 26.073's chain saturates anywhere (L_shl doesn't flag: checked by hand),
     // or ends on opencore's off-by-one bound (t0 = 0x01ff_ffff, which it saturates to -32768).
     // There opencore differs from the reference; that class is checked through `Az_lsp`
-    // against the reference (`az_lsp_matches_c`).
+    // against the reference (`az_lsp_vs_ref`).
     fn spec_only(x: i16, f: &[i16; 6], n: usize) -> bool {
         let o = &mut false;
         let shl_sat = |t: i32, k: u32| (t << k) >> k != t;
         let (mut b2_h, mut b2_l) = (256i16, 0i16);
         let mut t0 = l_mac(l_mult(x, 512, o), f[1], 8192, o);
-        let (mut b1_h, mut b1_l) = l_extract(t0, o);
+        let (mut b1_h, mut b1_l) = l_extract(t0);
         let mut sat = false;
         for &fi in &f[2..n] {
             let m = mpy_32_16(b1_h, b1_l, x, o);
@@ -220,7 +224,7 @@ fn chebps_matches_c() {
             t0 = l_mac(m << 1, b2_h, i16::MIN, o);
             t0 = l_msu(t0, b2_l, 1, o);
             t0 = l_mac(t0, fi, 8192, o);
-            let (h, l) = l_extract(t0, o);
+            let (h, l) = l_extract(t0);
             (b2_h, b2_l, b1_h, b1_l) = (b1_h, b1_l, h, l);
         }
         t0 = mpy_32_16(b1_h, b1_l, x, o);
@@ -267,7 +271,7 @@ fn chebps_matches_c() {
 }
 
 #[test]
-fn az_lsp_matches_c() {
+fn az_lsp_vs_ref() {
     let mut g = Rng::new(4);
     for _ in 0..N {
         let mut a = crate::post::test_gen::coefs(&mut g);
@@ -399,7 +403,7 @@ fn vq_pair_matches_loops() {
 /// The split-VQ searches in lanes vs the C on every codebook: full-scale residuals and
 /// weights (wrapping distance sums), zero and tiny weights (ties everywhere: first index).
 #[test]
-fn vq_subvec_matches_c() {
+fn vq_subvec_vs_opencore() {
     let mut g = Rng::new(26);
     let (mut ties, mut wraps) = (0, 0);
     for n in 0..N / 4 {
@@ -479,4 +483,24 @@ fn vq_subvec_matches_c() {
         ties > N / 1000 && wraps > N / 1000,
         "classes: {ties} {wraps}"
     );
+}
+
+/// Ordered LSFs (as the codec's are), one of the distances taking every value 0..=16384.
+#[test]
+fn lsf_wt_vs_ref() {
+    let mut g = Rng::new(95);
+    for d in 0..=16384i16 {
+        let mut lsf: [i16; M] = std::array::from_fn(|_| (g.u64() % 16385) as i16);
+        lsf.sort_unstable();
+        lsf[0] = lsf[0].min(d);
+        lsf[1] = d; // the first weight's distance
+        for i in 2..M {
+            lsf[i] = lsf[i].max(d);
+        }
+        let (mut r, mut c) = ([0i16; M], [0i16; M]);
+        super::lsf_wt(&lsf, &mut r);
+        // SAFETY: M elements each.
+        unsafe { ref26073_sys::ref_Lsf_wt(lsf.as_mut_ptr(), c.as_mut_ptr()) };
+        assert_eq!(r, c, "{lsf:?}");
+    }
 }

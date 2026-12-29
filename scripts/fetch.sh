@@ -16,3 +16,13 @@ fetch() {
   fi
   mv "$file.part" "$file"
 }
+# `unpack MARKER SHA CMD...`: runs CMD (the unpacking) unless MARKER holds SHA, the archive's
+# pinned hash, then writes it there: a version bump (a new SHA) unpacks again, where a bare
+# `.unpacked` marker kept the old tree (2026-12-08 sweep, TO3).
+unpack() {
+  local marker=$1 sha=$2
+  shift 2
+  [ "$(cat "$marker" 2>/dev/null)" = "$sha" ] && return 0
+  "$@"
+  echo "$sha" >"$marker"
+}

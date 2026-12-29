@@ -2,7 +2,7 @@
 # Coverage-guided fuzzing with cargo-fuzz (libFuzzer) on a pinned nightly; the only nightly
 # use in the repo (`just check` and CI stay on stable). Targets: fuzz/<product>/fuzz_targets/*.rs
 # (one cargo-fuzz crate per product, each its own workspace; target names are unique across them).
-# Usage: fuzz.sh [target|all] [seconds per target]. Corpus and crash inputs persist in the
+# Usage: fuzz.sh [target|<product>|all] [seconds per target] (a product: fuzz/<product>'s targets). Corpus and crash inputs persist in the
 # gitignored .cache/fuzz/{corpus,artifacts}/<target>/. Prints one line per target.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,9 +17,10 @@ if [ "$(cargo fuzz --version 2>/dev/null)" != "cargo-fuzz $CARGO_FUZZ" ]; then
   cargo install cargo-fuzz --locked --version "$CARGO_FUZZ"
 fi
 
-if [ "$want" = all ]; then
+if [ "$want" = all ] || [ -d "fuzz/$want" ]; then
+  [ "$want" = all ] && want='*'
   # files defining a target (a shared helper module, e.g. common.rs, is none)
-  targets=$(basename -s .rs $(grep -l 'fuzz_target!' fuzz/*/fuzz_targets/*.rs))
+  targets=$(basename -s .rs $(grep -l 'fuzz_target!' fuzz/$want/fuzz_targets/*.rs))
 else
   targets=$want
 fi

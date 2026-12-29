@@ -5,7 +5,10 @@
 //! its defining C file). Signatures follow the C headers, but a state or table-set struct is
 //! `c_void` (callers `.cast()` their `#[repr(C)]` mirror) and `const` is not always kept.
 //! Features: `nb` (AMR-NB codec), `wb` (AMR-WB decoder), `wbenc` (AMR-WB encoder: vo-amrwbenc).
-#![allow(unsafe_code, missing_docs, non_snake_case, non_upper_case_globals)]
+#![allow(non_snake_case, non_upper_case_globals)]
+
+/// The workbench's `.cache/` (the main checkout's from a git worktree): the downloads.
+pub const CACHE_DIR: &str = env!("CACHE_DIR");
 
 use std::ffi::c_void;
 
@@ -415,4 +418,326 @@ unsafe extern "C" {
 
     // synthesis_amr_wb.cpp
     pub static HP_gain: [i16; 16];
+}
+
+/// opencore's AMR-NB frame codec (`AMRDecode`, `AMREncode`) in the ETS format the 3GPP vectors
+/// use: one word of RX (decoder) or TX (encoder) frame type, the 244 serial bits (one `i16`
+/// each), the mode.
+#[cfg(feature = "nb")]
+pub const ETS_WORDS: usize = 246;
+
+/// opencore's AMR-NB decoder state (`GSMInitDecode`), ETS input; freed on drop.
+#[cfg(feature = "nb")]
+pub struct NbDecoder(*mut c_void);
+
+#[cfg(feature = "nb")]
+impl NbDecoder {
+    pub fn new() -> Self {
+        let mut st = std::ptr::null_mut();
+        // SAFETY: the init writes a freshly allocated state (the id may be null).
+        let e = unsafe { GSMInitDecode(&mut st, std::ptr::null_mut()) };
+        assert!(e == 0 && !st.is_null(), "GSMInitDecode: {e}");
+        Self(st)
+    }
+
+    /// Decodes one ETS frame (the C may write `ets`) into `pcm`.
+    #[inline]
+    pub fn decode_ets(&mut self, ets: &mut [i16; ETS_WORDS], pcm: &mut [i16; 160]) {
+        // SAFETY: an ETS frame is the 246 words `ets` holds; `pcm` one frame; the state is live.
+        unsafe { AMRDecode(self.0, 0, ets.as_mut_ptr().cast(), pcm.as_mut_ptr(), 0) };
+    }
+
+    /// `Speech_Decode_Frame_reset` (what a decoder homing frame does).
+    pub fn reset(&mut self) {
+        // SAFETY: the state is live.
+        unsafe { Speech_Decode_Frame_reset(self.0) };
+    }
+}
+
+#[cfg(feature = "nb")]
+impl Default for NbDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "nb")]
+impl Drop for NbDecoder {
+    fn drop(&mut self) {
+        // SAFETY: from GSMInitDecode, freed once.
+        unsafe { GSMDecodeFrameExit(&mut self.0) };
+    }
+}
+
+/// opencore's AMR-NB encoder state (`AMREncodeInit`), ETS output; freed on drop.
+#[cfg(feature = "nb")]
+pub struct NbEncoder {
+    enc: *mut c_void,
+    sid: *mut c_void,
+}
+
+#[cfg(feature = "nb")]
+impl NbEncoder {
+    pub fn new(dtx: bool) -> Self {
+        let (mut enc, mut sid) = (std::ptr::null_mut(), std::ptr::null_mut());
+        // SAFETY: the init writes two freshly allocated states.
+        let e = unsafe { AMREncodeInit(&mut enc, &mut sid, i32::from(dtx)) };
+        assert!(
+            e == 0 && !enc.is_null() && !sid.is_null(),
+            "AMREncodeInit: {e}"
+        );
+        Self { enc, sid }
+    }
+
+    /// Encodes one frame at `mode` (0..=7) into `out` (ETS); the C pre-processes `speech` in
+    /// place. Returns the TX frame type.
+    #[inline]
+    pub fn encode_ets(
+        &mut self,
+        mode: i32,
+        speech: &mut [i16; 160],
+        out: &mut [i16; ETS_WORDS],
+    ) -> i32 {
+        let mut ft = 0;
+        // SAFETY: `speech` one frame, `out` one ETS frame (AMR_TX_ETS = 2), the states live.
+        unsafe {
+            AMREncode(
+                self.enc,
+                self.sid,
+                mode,
+                speech.as_mut_ptr(),
+                out.as_mut_ptr().cast(),
+                &mut ft,
+                2,
+            )
+        };
+        ft
+    }
+
+    /// `AMREncodeReset` (what an encoder homing frame does).
+    pub fn reset(&mut self) {
+        // SAFETY: the states are live.
+        unsafe { AMREncodeReset(self.enc, self.sid) };
+    }
+}
+
+#[cfg(feature = "nb")]
+impl Drop for NbEncoder {
+    fn drop(&mut self) {
+        // SAFETY: from AMREncodeInit, freed once.
+        unsafe { AMREncodeExit(&mut self.enc, &mut self.sid) };
+    }
+}
+
+/// opencore's RFC 4867 storage-format AMR-NB decoder (`Decoder_Interface_*`, `wrapper.cpp`);
+/// freed on drop.
+#[cfg(feature = "nb")]
+pub struct MimeDecoder(*mut c_void);
+
+#[cfg(feature = "nb")]
+impl MimeDecoder {
+    pub fn new() -> Self {
+        // SAFETY: allocates its own state.
+        let st = unsafe { Decoder_Interface_init() };
+        assert!(!st.is_null(), "Decoder_Interface_init");
+        Self(st)
+    }
+
+    /// Decodes one storage frame (ToC byte first; at most 64 bytes, zero-padded to them: the
+    /// C reads a fixed size per frame type, at most 32).
+    pub fn decode(&mut self, frame: &[u8], pcm: &mut [i16; 160]) {
+        let mut buf = [0u8; 64];
+        buf[..frame.len()].copy_from_slice(frame);
+        // SAFETY: the C reads at most 32 bytes; `pcm` one frame; the state is live.
+        unsafe { Decoder_Interface_Decode(self.0, buf.as_ptr(), pcm.as_mut_ptr(), 0) };
+    }
+}
+
+#[cfg(feature = "nb")]
+impl Default for MimeDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "nb")]
+impl Drop for MimeDecoder {
+    fn drop(&mut self) {
+        // SAFETY: from Decoder_Interface_init, freed once.
+        unsafe { Decoder_Interface_exit(self.0) };
+    }
+}
+
+/// opencore's RFC 4867 storage-format AMR-NB encoder (`Encoder_Interface_*`); freed on drop.
+#[cfg(feature = "nb")]
+pub struct MimeEncoder(*mut c_void);
+
+#[cfg(feature = "nb")]
+impl MimeEncoder {
+    pub fn new(dtx: bool) -> Self {
+        // SAFETY: allocates its own state.
+        let st = unsafe { Encoder_Interface_init(i32::from(dtx)) };
+        assert!(!st.is_null(), "Encoder_Interface_init");
+        Self(st)
+    }
+
+    /// Encodes one frame at `mode` (0..=7): the storage frame (ToC byte first). The C's input
+    /// is a copy (it writes its `const` input).
+    pub fn encode(&mut self, mode: i32, speech: &[i16; 160]) -> Vec<u8> {
+        let mut pcm = *speech;
+        let mut out = [0u8; 64];
+        // SAFETY: `pcm` one frame, `out` more than the largest storage frame; the state is live.
+        let n = unsafe {
+            Encoder_Interface_Encode(self.0, mode, pcm.as_mut_ptr(), out.as_mut_ptr(), 0)
+        };
+        out[..n as usize].to_vec()
+    }
+}
+
+#[cfg(feature = "nb")]
+impl Drop for MimeEncoder {
+    fn drop(&mut self) {
+        // SAFETY: from Encoder_Interface_init, freed once.
+        unsafe { Encoder_Interface_exit(self.0) };
+    }
+}
+
+/// opencore's AMR-WB decoder on the serial parameter array (`shim_wb.c`); freed on drop.
+#[cfg(feature = "wb")]
+pub struct WbDecoder(*mut c_void);
+
+#[cfg(feature = "wb")]
+impl WbDecoder {
+    pub fn new() -> Self {
+        // SAFETY: the shim allocates its state.
+        let st = unsafe { oc_wb_init() };
+        assert!(!st.is_null(), "oc_wb_init");
+        Self(st)
+    }
+
+    /// Decodes one frame: `frame_type` `RX_*` (`dtx.h`), `prms` one word per bit (±127; the C
+    /// may write it), the largest frame's 477.
+    #[inline]
+    pub fn decode(
+        &mut self,
+        mode: i16,
+        frame_type: i16,
+        prms: &mut [i16; 477],
+        pcm: &mut [i16; 320],
+    ) {
+        // SAFETY: `prms` holds every bit the decoder reads, `pcm` one frame; the state is live.
+        unsafe {
+            oc_wb_decode(
+                self.0,
+                mode,
+                frame_type,
+                prms.as_mut_ptr(),
+                pcm.as_mut_ptr(),
+            )
+        };
+    }
+}
+
+#[cfg(feature = "wb")]
+impl Default for WbDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "wb")]
+impl Drop for WbDecoder {
+    fn drop(&mut self) {
+        // SAFETY: from oc_wb_init, freed once.
+        unsafe { oc_wb_exit(self.0) };
+    }
+}
+
+/// opencore's RFC 4867 storage-format AMR-WB decoder (`D_IF_*`); freed on drop.
+#[cfg(feature = "wb")]
+pub struct WbMimeDecoder(*mut c_void);
+
+#[cfg(feature = "wb")]
+impl WbMimeDecoder {
+    pub fn new() -> Self {
+        // SAFETY: allocates its own state.
+        let st = unsafe { D_IF_init() };
+        assert!(!st.is_null(), "D_IF_init");
+        Self(st)
+    }
+
+    /// Decodes one storage frame (ToC byte first; at most 64 bytes, zero-padded to them: the
+    /// C reads a fixed size per frame type, at most 61).
+    pub fn decode(&mut self, frame: &[u8], pcm: &mut [i16; 320]) {
+        let mut buf = [0u8; 64];
+        buf[..frame.len()].copy_from_slice(frame);
+        // SAFETY: the C reads at most 61 bytes; `pcm` one frame; the state is live.
+        unsafe { D_IF_decode(self.0, buf.as_ptr(), pcm.as_mut_ptr(), 0) };
+    }
+}
+
+#[cfg(feature = "wb")]
+impl Default for WbMimeDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "wb")]
+impl Drop for WbMimeDecoder {
+    fn drop(&mut self) {
+        // SAFETY: from D_IF_init, freed once.
+        unsafe { D_IF_exit(self.0) };
+    }
+}
+
+/// vo-amrwbenc in the TS 26.174 `.cod` layout (`shim_wbenc.c`); freed on drop.
+#[cfg(feature = "wbenc")]
+pub struct WbEncoder(*mut c_void);
+
+#[cfg(feature = "wbenc")]
+impl WbEncoder {
+    pub fn new() -> Self {
+        // SAFETY: the shim allocates its state.
+        let st = unsafe { vo_wbenc_init() };
+        assert!(!st.is_null(), "vo_wbenc_init");
+        Self(st)
+    }
+
+    /// Encodes one frame at `mode` (0..=8) into `out` (0x6b21, TX type, mode, one ±127 word
+    /// per bit); the words written.
+    #[inline]
+    pub fn encode(
+        &mut self,
+        mode: i32,
+        dtx: bool,
+        speech: &[i16; 320],
+        out: &mut [i16; 480],
+    ) -> usize {
+        // SAFETY: the shim copies the 320 samples and writes at most 480 words; state live.
+        unsafe {
+            vo_wbenc_encode(
+                self.0,
+                mode,
+                i32::from(dtx),
+                speech.as_ptr(),
+                out.as_mut_ptr(),
+            ) as usize
+        }
+    }
+}
+
+#[cfg(feature = "wbenc")]
+impl Default for WbEncoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "wbenc")]
+impl Drop for WbEncoder {
+    fn drop(&mut self) {
+        // SAFETY: from vo_wbenc_init, freed once.
+        unsafe { vo_wbenc_exit(self.0) };
+    }
 }

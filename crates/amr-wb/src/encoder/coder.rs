@@ -18,7 +18,10 @@ use super::vad::VadState;
 use crate::basic_op::dot_product12;
 use crate::cnst::*;
 use crate::enc_tables::{HP_GAIN, INTERPOL_FRAC, ISF_INIT, ISP_INIT};
-use crate::excitation::{noise_gen_amrwb as random, pit_shrp, pred_lt4, voice_factor};
+use crate::excitation::{
+    mix_exc, noise_gen_amrwb as random, pit_shrp, pred_lt4, preemph_amrwb_dec, scale_signal,
+    smooth_code_gain, tilt_code, voice_factor,
+};
 use crate::lpc::{interpolate_isp as int_isp, isf_isp, isp_az, weight_amrwb_lpc as weight_a};
 use crate::synthesis::{
     band_pass_6k_7k as filt_6k_7k, deemphasis_32, highpass_50hz_at_12k8, syn_filt_32, wb_syn_filt,
@@ -131,7 +134,7 @@ pub(crate) struct CoderState {
 
 impl CoderState {
     pub(crate) fn new() -> Self {
-        let mut s = Self {
+        Self {
             mem_decim: [0; 2 * L_FILT16K],
             mem_sig_in: [0; 6],
             mem_preemph: 0,
@@ -176,13 +179,11 @@ impl CoderState {
             seed2: RANDOM_INITSEED,
             vad_hist: 0,
             gain_alpha: 32767,
-        };
-        s.reset(true);
-        s
+        }
     }
 
     /// `Reset_encoder`: the excitation, synthesis and quantiser memories; with `reset_all`
-    /// everything (as a fresh encoder).
+    /// everything (as a fresh encoder, the VAD's `stat_count` kept).
     pub(crate) fn reset(&mut self, reset_all: bool) {
         self.old_exc = [0; OLD_EXC];
         self.mem_syn = [0; M];
@@ -193,42 +194,10 @@ impl CoderState {
         self.gp_clip = GP_CLIP_INIT;
         self.l_gc_thres = 0;
         if reset_all {
-            self.old_speech = [0; L_TOTAL - L_FRAME12K8];
-            self.old_wsp = [0; OLD_WSP];
-            self.mem_decim2 = [0; 3];
-            self.mem_decim = [0; 2 * L_FILT16K];
-            self.mem_sig_in = [0; 6];
-            self.mem_levinson = [0; M + 2];
-            self.qua_gain = Q_GAIN2_INIT;
-            self.hp_wsp_mem = [0; 9];
-            self.ispold = ISP_INIT;
-            self.ispold_q = ISP_INIT;
-            self.mem_preemph = 0;
-            self.mem_wsp = 0;
-            self.q_old = 15;
-            self.q_max = [15; 2];
-            self.old_wsp_max = 0;
-            self.old_wsp_shift = 0;
-            self.old_t0_med = 40;
-            self.ol_gain = 0;
-            self.ada_w = 0;
-            self.ol_wght_flg = 0;
-            self.old_ol_lag = [40; 5];
-            self.old_hp_wsp = [0; L_FRAME12K8 / OPL_DECIM + OLD_WSP];
-            self.mem_syn_hf = [0; M];
-            self.mem_syn_hi = [0; M];
-            self.mem_syn_lo = [0; M];
-            self.mem_sig_out = [0; 6];
-            self.mem_hf = [0; 2 * L_FILT16K];
-            self.mem_hp400 = [0; 6];
-            self.isfold = ISF_INIT;
-            self.mem_deemph = 0;
-            self.seed2 = RANDOM_INITSEED;
-            self.mem_hf2 = [0; 2 * L_FILT16K];
-            self.gain_alpha = 32767;
-            self.vad_hist = 0;
-            self.vad.reset();
-            self.dtx.reset(&ISF_INIT);
+            // everything as `new` spells it, but the VAD: `wb_vad_reset` keeps `stat_count`
+            let mut vad = std::mem::replace(&mut self.vad, VadState::new());
+            vad.reset();
+            *self = Self { vad, ..Self::new() };
         }
     }
 
@@ -334,17 +303,17 @@ impl CoderState {
         }
         old_speech[ns] = round(l_shl(pre(old_speech[ns], self.mem_preemph), q_new));
         self.mem_preemph = tmp;
-        scale_sig(&mut old_speech[..L_TOTAL - L_FRAME12K8 - L_FILT], exp);
-        scale_sig(&mut old_exc[..OLD_EXC], exp);
-        scale_sig(&mut self.mem_syn, exp);
-        scale_sig(&mut self.mem_decim2, exp);
-        scale_sig(std::slice::from_mut(&mut self.mem_wsp), exp);
-        scale_sig(std::slice::from_mut(&mut self.mem_w0), exp);
+        scale_signal(&mut old_speech[..L_TOTAL - L_FRAME12K8 - L_FILT], exp);
+        scale_signal(&mut old_exc[..OLD_EXC], exp);
+        scale_signal(&mut self.mem_syn, exp);
+        scale_signal(&mut self.mem_decim2, exp);
+        scale_signal(std::slice::from_mut(&mut self.mem_wsp), exp);
+        scale_signal(std::slice::from_mut(&mut self.mem_w0), exp);
 
         crate::stages::mark(crate::stages::E_PRE);
         // VAD (on the new speech, slightly ahead), DTX
         let mut buf: [i16; L_FRAME12K8] = old_speech[ns..ns + L_FRAME12K8].try_into().unwrap();
-        scale_sig(&mut buf, sub(1, q_new));
+        scale_signal(&mut buf, sub(1, q_new));
         let vad_flag = self.vad.vad(&buf);
         self.vad_hist = if vad_flag == 0 {
             add(self.vad_hist, 1)
@@ -402,11 +371,11 @@ impl CoderState {
         self.old_wsp_max = max;
         let shift = sub(norm_s(tmp), 3).min(0);
         lp_decim2(&mut old_wsp[WSP..], L_FRAME12K8, &mut self.mem_decim2);
-        scale_sig(&mut old_wsp[WSP..WSP + L_FRAME12K8 / OPL_DECIM], shift);
+        scale_signal(&mut old_wsp[WSP..WSP + L_FRAME12K8 / OPL_DECIM], shift);
         exp = add(exp, sub(shift, self.old_wsp_shift));
         self.old_wsp_shift = shift;
-        scale_sig(&mut old_wsp[..OLD_WSP], exp);
-        scale_sig(&mut self.old_hp_wsp[..OLD_WSP], exp);
+        scale_signal(&mut old_wsp[..OLD_WSP], exp);
+        scale_signal(&mut self.old_hp_wsp[..OLD_WSP], exp);
         scale_mem_hp_wsp(&mut self.hp_wsp_mem, exp);
         let half = L_FRAME12K8 / 2 / OPL_DECIM;
         let t_op;
@@ -587,9 +556,9 @@ impl CoderState {
             let mut t = 0;
             deemph2(&mut h1, TILT_FAC, &mut t);
             let mut h2 = h1;
-            scale_sig(&mut h2, -2);
-            scale_sig(&mut xn, shift);
-            scale_sig(&mut h1, add(1, shift));
+            scale_signal(&mut h2, -2);
+            scale_signal(&mut xn, shift);
+            scale_signal(&mut h1, add(1, shift));
 
             crate::stages::mark(crate::stages::E_SUB_PRE);
             // closed-loop fractional pitch and its index
@@ -721,12 +690,11 @@ impl CoderState {
                 gain_pit,
                 L_SUBFR,
             );
-            scale_sig(&mut cn, shift);
+            scale_signal(&mut cn, shift);
 
             crate::stages::mark(crate::stages::E_CL);
             // the fixed-gain pitch contribution in the impulse response, the innovation
-            let mut t = 0;
-            preemph(&mut h2, self.tilt_code, &mut t);
+            preemph_amrwb_dec(&mut h2, self.tilt_code);
             if t0_frac > 2 {
                 t0 = add(t0, 1);
             }
@@ -762,8 +730,7 @@ impl CoderState {
                     prms.parm(indice[k], w);
                 }
             }
-            let mut t = 0;
-            preemph(&mut code, self.tilt_code, &mut t);
+            preemph_amrwb_dec(&mut code, self.tilt_code);
             pit_shrp(&mut code, t0, PIT_SHARP);
 
             crate::stages::mark(crate::stages::E_CB);
@@ -791,7 +758,7 @@ impl CoderState {
             // voicing → tilt of the next code; target memory; excitation and synthesis
             let mut exc2 = [0i16; L_SUBFR];
             exc2.copy_from_slice(&old_exc[EXC + i_subfr..EXC + i_subfr + L_SUBFR]);
-            scale_sig(&mut exc2, shift);
+            scale_signal(&mut exc2, shift);
             let voice_fac = voice_factor(&exc2, shift, gain_pit, &code, gain_code);
             self.tilt_code = add(shr(voice_fac, 2), 8192);
             let mut l = l_mult(gain_code, y2[L_SUBFR - 1]);
@@ -804,12 +771,10 @@ impl CoderState {
             if ser_size >= NBBITS_24K {
                 exc2.copy_from_slice(&old_exc[EXC + i_subfr..EXC + i_subfr + L_SUBFR]);
             }
-            for i in 0..L_SUBFR {
-                let e = &mut old_exc[EXC + i_subfr + i];
-                let mut l = l_shl(l_mult(gain_code, code[i]), 5);
-                l = l_mac(l, *e, gain_pit);
-                *e = round(l_shl(l, 1));
-            }
+            let e: &mut [i16; L_SUBFR] = (&mut old_exc[EXC + i_subfr..EXC + i_subfr + L_SUBFR])
+                .try_into()
+                .unwrap();
+            *e = mix_exc(&code, gain_code, e, gain_pit);
             let mut synth = [0i16; L_SUBFR];
             syn_filt(
                 p_aq,
@@ -822,43 +787,11 @@ impl CoderState {
             if ser_size >= NBBITS_24K {
                 // noise enhancer (code gain smoothed towards a threshold on stable, unvoiced
                 // frames) and pitch enhancer, then the high band's gain
-                let (gc, gc_lo) = l_extract(l_gain_code);
-                let tmp = sub(16384, shr(voice_fac, 1));
-                let fac = mult(stab_fac, tmp);
-                let mut l = l_gain_code;
-                if l < self.l_gc_thres {
-                    l = l_add(l, mpy_32_16(gc, gc_lo, 6226));
-                    if l > self.l_gc_thres {
-                        l = self.l_gc_thres;
-                    }
-                } else {
-                    l = mpy_32_16(gc, gc_lo, 27536);
-                    if l < self.l_gc_thres {
-                        l = self.l_gc_thres;
-                    }
-                }
-                self.l_gc_thres = l;
-                l_gain_code = mpy_32_16(gc, gc_lo, sub(32767, fac));
-                let (gt, gt_lo) = l_extract(l);
-                l_gain_code = l_add(l_gain_code, mpy_32_16(gt, gt_lo, fac));
+                let fac = mult(stab_fac, sub(16384, shr(voice_fac, 1)));
+                l_gain_code = smooth_code_gain(l_gain_code, fac, &mut self.l_gc_thres);
                 let tmp = add(shr(voice_fac, 3), 4096);
-                let mut code2 = [0i16; L_SUBFR];
-                code2[0] = round(l_msu(l_deposit_h(code[0]), code[1], tmp));
-                for i in 1..L_SUBFR - 1 {
-                    let l = l_msu(l_deposit_h(code[i]), code[i + 1], tmp);
-                    code2[i] = round(l_msu(l, code[i - 1], tmp));
-                }
-                code2[L_SUBFR - 1] = round(l_msu(
-                    l_deposit_h(code[L_SUBFR - 1]),
-                    code[L_SUBFR - 2],
-                    tmp,
-                ));
                 gain_code = round(l_shl(l_gain_code, q_new));
-                for i in 0..L_SUBFR {
-                    let mut l = l_shl(l_mult(code2[i], gain_code), 5);
-                    l = l_mac(l, exc2[i], gain_pit);
-                    exc2[i] = round(l_shl(l, 1));
-                }
+                exc2 = mix_exc(&tilt_code(&code, tmp), gain_code, &exc2, gain_pit);
                 let corr_gain =
                     self.synthesis(p_aq, &mut exc2, q_new, &speech16k[i_subfr * 5 / 4..]);
                 prms.parm(corr_gain, 4);
@@ -899,7 +832,7 @@ impl CoderState {
         for v in &mut hf {
             *v = shr(random(&mut self.seed2), 3);
         }
-        scale_sig(exc, -3);
+        scale_signal(exc, -3);
         let q_new = sub(q_new, 3);
         let mut exp_ener = 0;
         let ener = extract_h(dot_product12(exc, exc, &mut exp_ener));
@@ -949,7 +882,7 @@ impl CoderState {
         wb_syn_filt(&ap, &mut hf, &mut self.mem_syn_hf);
         filt_6k_7k(&mut hf, &mut self.mem_hf);
         filt_6k_7k(&mut hf_sp, &mut self.mem_hf2);
-        scale_sig(&mut hf_sp, -1);
+        scale_signal(&mut hf_sp, -1);
         let mut exp_ener = 0;
         let ener = extract_h(dot_product12(&hf_sp, &hf_sp, &mut exp_ener));
         let mut exp = 0;

@@ -2,8 +2,10 @@
 #![allow(dead_code)]
 
 pub mod stress;
+#[path = "../../src/testutil.rs"]
+pub mod testutil;
 
-use amr_wb::{MAX_SERIAL_SIZE, Mode, RxFrameType};
+use amr_wb::{L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType};
 use std::path::{Path, PathBuf};
 
 /// Serial bits per frame type: modes 0..=8, then SID (`nb_of_bits`).
@@ -30,29 +32,18 @@ pub struct Case {
     pub expected: Vec<i16>,
 }
 
-/// `.cache/3gpp/ts26174` of this checkout, or of the main checkout when run from a worktree;
+/// `.cache/3gpp/ts26174` (the main checkout's from a git worktree: `ref26173_sys::CACHE_DIR`);
 /// `TS26174_DIR` overrides it (an older vector version, unpacked alike, to attribute a CR).
 pub fn vectors_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("TS26174_DIR") {
         return PathBuf::from(d);
     }
-    let ws = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let local = ws.join(".cache/3gpp/ts26174");
-    if local.join(".unpacked").exists() {
-        return local;
-    }
-    let common = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(&ws)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
-    let main = common.and_then(|c| c.parent().map(|p| p.join(".cache/3gpp/ts26174")));
-    match main {
-        Some(d) if d.join(".unpacked").exists() => d,
-        _ => panic!("3GPP TS 26.174 test vectors not found: run `just vectors`"),
-    }
+    let d = Path::new(ref26173_sys::CACHE_DIR).join("3gpp/ts26174");
+    assert!(
+        d.join(".unpacked").exists(),
+        "3GPP TS 26.174 test vectors not found: run `just vectors`"
+    );
+    d
 }
 
 pub fn read_i16(path: &Path) -> Vec<i16> {
@@ -212,6 +203,14 @@ fn enc_case(root: &Path, rel: &Path) -> EncCase {
 /// All encoder cases, sorted by name: `T/**/*.cod` with an input, then `S/Sync_<mode>`
 /// (`syncNNN`: `seqsync.inp`, homing frames then speech, delayed by NNN zero samples).
 pub fn encoder_cases() -> Vec<EncCase> {
+    let cases = encoder_cases_where(|_| true);
+    assert_eq!(cases.len(), ENCODER_CASES, "encoder vector count");
+    cases
+}
+
+/// The encoder cases whose name `keep` selects (as [`encoder_cases`] names them); only those
+/// files are read.
+pub fn encoder_cases_where(keep: impl Fn(&str) -> bool) -> Vec<EncCase> {
     let root = vectors_dir().join("T");
     let mut cods = Vec::new();
     let mut stack = vec![root.clone()];
@@ -221,7 +220,10 @@ pub fn encoder_cases() -> Vec<EncCase> {
             if p.is_dir() {
                 stack.push(p);
             } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("cod")) {
-                cods.push(p.strip_prefix(&root).unwrap().to_path_buf());
+                let rel = p.strip_prefix(&root).unwrap().to_path_buf();
+                if keep(&rel.display().to_string()) {
+                    cods.push(rel);
+                }
             }
         }
     }
@@ -232,6 +234,9 @@ pub fn encoder_cases() -> Vec<EncCase> {
     for (m, name) in MODE_NAMES.iter().enumerate() {
         for k in 0..320 {
             let rel = format!("Sync_{name}/sync{k:03}_{name}.cod");
+            if !keep(&rel) {
+                continue;
+            }
             let mut input = vec![0; k];
             input.extend_from_slice(&seq);
             input.resize(input.len().div_ceil(320) * 320, 0);
@@ -245,7 +250,6 @@ pub fn encoder_cases() -> Vec<EncCase> {
             });
         }
     }
-    assert_eq!(cases.len(), ENCODER_CASES, "encoder vector count");
     cases
 }
 
@@ -271,4 +275,125 @@ pub fn cod_words(f: &amr_wb::rfc4867::Frame) -> Vec<i16> {
     let mut w = vec![0x6b21, tx, f.mode as i16];
     w.extend(f.bits[..n].iter().map(|&b| if b != 0 { 127 } else { -127 }));
     w
+}
+
+/// Words per `.cod` frame (the default format): 0x6b21, TX type, mode, 477 bit words.
+pub const COD_WORDS: usize = 3 + MAX_SERIAL_SIZE;
+
+/// First differing sample as (frame, sample), if any.
+pub fn first_diff(got: &[i16], want: &[i16]) -> Option<(usize, usize)> {
+    if got.len() != want.len() {
+        return Some((got.len().min(want.len()) / L_FRAME, 0));
+    }
+    got.iter()
+        .zip(want)
+        .position(|(a, b)| a != b)
+        .map(|i| (i / L_FRAME, i % L_FRAME))
+}
+
+/// Runs `decode` on every case; prints one summary line and the failing names.
+pub fn run_all(label: &str, decode: impl Fn(&Case) -> Vec<i16>) -> Vec<String> {
+    let cases = cases();
+    let mut failing = Vec::new();
+    for c in &cases {
+        if let Some((f, s)) = first_diff(&decode(c), &c.expected) {
+            failing.push(format!("{} (frame {f}, sample {s})", c.name));
+        }
+    }
+    println!(
+        "conform: {label}: {}/{} TS 26.174 decoder vectors bit-exact",
+        cases.len() - failing.len(),
+        cases.len()
+    );
+    for f in &failing {
+        println!("  {label} failing: {f}");
+    }
+    failing
+}
+
+/// The frame (counting the `.cod` frame headers) of the first differing word, if any.
+pub fn first_frame_diff(got: &[i16], want: &[i16]) -> Option<usize> {
+    let i = got
+        .iter()
+        .zip(want)
+        .position(|(a, b)| a != b)
+        .or((got.len() != want.len()).then(|| got.len().min(want.len())))?;
+    Some(
+        cod_frames(&want[..(i + 1).min(want.len())])
+            .len()
+            .saturating_sub(1),
+    )
+}
+
+/// Splits `.cod` words into frames (each starts with 0x6b21; a ±127 bit word never equals it).
+pub fn cod_frames(w: &[i16]) -> Vec<&[i16]> {
+    let starts: Vec<usize> = (0..w.len()).filter(|&i| w[i] == 0x6b21).collect();
+    starts
+        .iter()
+        .zip(starts.iter().skip(1).chain([&w.len()]))
+        .map(|(&a, &b)| &w[a..b])
+        .collect()
+}
+
+/// Runs `encode` on every case; prints one summary line and the failing names. Frame-sync
+/// cases (TS 26.174, as TS 26.074 §8.2) compare the 2nd frame after the last decoder homing
+/// frame, the output for an all-0x0008 input frame.
+pub fn run_all_enc(
+    label: &str,
+    encode: impl Fn(&EncCase) -> Vec<i16> + Sync,
+    threads: usize,
+) -> Vec<String> {
+    let cases = encoder_cases();
+    let dhf: Vec<Vec<i16>> = (0..9)
+        .map(|m| {
+            encode(&EncCase {
+                name: String::new(),
+                input: vec![8; L_FRAME],
+                modes: vec![m],
+                dtx: false,
+                sync: false,
+                expected: Vec::new(),
+            })
+        })
+        .collect();
+    let check = |c: &EncCase| {
+        let mut got = encode(c);
+        if c.sync {
+            let f = cod_frames(&got);
+            let at = f.iter().rposition(|&f| f == dhf[c.modes[0] as usize]);
+            got = at
+                .and_then(|i| f.get(i + 2))
+                .map_or(Vec::new(), |f| f.to_vec());
+        }
+        first_frame_diff(&got, &c.expected).map(|f| format!("{} (frame {f})", c.name))
+    };
+    // cases are independent: in `threads` interleaved shares (failures listed in case order)
+    let mut failing: Vec<(usize, String)> = std::thread::scope(|sc| {
+        let workers: Vec<_> = (0..threads)
+            .map(|t| {
+                let (cases, check) = (&cases, &check);
+                sc.spawn(move || {
+                    (t..cases.len())
+                        .step_by(threads)
+                        .filter_map(|i| check(&cases[i]).map(|f| (i, f)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect()
+    });
+    failing.sort();
+    let failing: Vec<String> = failing.into_iter().map(|(_, f)| f).collect();
+    println!(
+        "conform: {label}: {}/{} TS 26.174 encoder vectors bit-exact",
+        cases.len() - failing.len(),
+        cases.len()
+    );
+    for f in &failing {
+        println!("  {label} failing: {f}");
+    }
+    failing
 }

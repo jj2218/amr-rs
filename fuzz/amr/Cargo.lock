@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "amr-nb"
-version = "0.2.4"
+version = "0.2.5"
 
 [[package]]
 name = "amr-wb"

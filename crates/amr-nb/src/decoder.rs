@@ -4,7 +4,9 @@
 //! 3GPP TS 26.074 test vectors (`just conform`).
 
 use crate::basic_op::{Flag, MAX_16, MIN_16, add, l_mac_energy, l_mult, l_shr, mult, round, shl};
-use crate::cnst::{CodecMode, L_FRAME, L_INTERPOL, L_SUBFR, M, MP1, Mode, PIT_MAX};
+use crate::cnst::{
+    CodecMode, L_FRAME, L_INTERPOL, L_SUBFR, M, MAX_SERIAL_SIZE, MP1, Mode, PIT_MAX, RxFrameType,
+};
 use crate::dtx::{DtxDecDeps, DtxDecState, DtxState, build_cn_param, dtx_dec};
 use crate::excitation::{
     PhDispState, dec_8i40_31bits, dec_10i40_35bits, dec_lag3, dec_lag6, decode_2i40_9bits,
@@ -25,10 +27,6 @@ use crate::post::post_pro::{PostProcessState, post_process};
 use crate::post::pstfilt::{PostFilterState, post_filter};
 use crate::tables;
 
-pub use crate::dtx::RxFrameType;
-
-/// Serial bits per frame (the largest mode, MR122, uses all 244).
-pub const MAX_SERIAL_SIZE: usize = 244;
 const MAX_PRM_SIZE: usize = 57;
 const AZ_SIZE: usize = 4 * MP1;
 const EXC_ENERGY_HIST_LEN: usize = 9;
@@ -327,38 +325,15 @@ impl DecoderAmr {
                         t0 = self.t0_lag_buff;
                     }
                 }
-                pred_lt_3or6(
-                    &mut self.old_exc,
-                    EXC,
-                    t0,
-                    t0_frac,
-                    L_SUBFR as i16,
-                    1,
-                    &mut ov,
-                );
+                pred_lt_3or6(&mut self.old_exc, EXC, t0, t0_frac, L_SUBFR as i16, 1);
             } else {
-                t0_frac = dec_lag6(
-                    index,
-                    PIT_MIN_MR122,
-                    PIT_MAX as i16,
-                    pit_flag,
-                    &mut t0,
-                    &mut ov,
-                );
+                t0_frac = dec_lag6(index, PIT_MIN_MR122, PIT_MAX as i16, pit_flag, &mut t0);
                 if !(bfi == 0 && (pit_flag == 0 || index < 61)) {
                     self.t0_lag_buff = t0;
                     t0 = self.old_t0;
                     t0_frac = 0;
                 }
-                pred_lt_3or6(
-                    &mut self.old_exc,
-                    EXC,
-                    t0,
-                    t0_frac,
-                    L_SUBFR as i16,
-                    0,
-                    &mut ov,
-                );
+                pred_lt_3or6(&mut self.old_exc, EXC, t0, t0_frac, L_SUBFR as i16, 0);
             }
 
             // Innovative (algebraic) codebook.
@@ -641,7 +616,7 @@ impl DecoderAmr {
             // Excitation energy (for error concealment).
             let l_temp = l_mac_energy(&exc_enhanced, &mut ov) >> 1;
             let (sq, exp) = crate::math::sqrt_l_exp(l_temp, &mut ov);
-            let l_temp = l_shr(sq, (exp >> 1) + 15, &mut ov);
+            let l_temp = l_shr(sq, (exp >> 1) + 15);
             let exc_energy = (l_temp >> 2) as i16;
 
             if matches!(mode, MR475 | MR515 | MR59)
@@ -797,6 +772,7 @@ impl Default for Decoder {
 
 impl Decoder {
     /// A decoder in the reset (homed) state.
+    #[must_use]
     pub fn new() -> Self {
         let mut d = Self {
             amr: DecoderAmr::new(),
@@ -893,33 +869,14 @@ impl Decoder {
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
 mod homing {
     use super::*;
-    use opencore_sys as _;
-    use std::ptr::null_mut;
-
-    use opencore_sys::{AMREncode, AMREncodeExit, AMREncodeInit};
 
     /// DHF parameters from opencore's encoder (ETS output format = 2).
     fn dhf_from_encoder(mode: CodecMode) -> Vec<i16> {
-        let (mut enc, mut sid) = (null_mut(), null_mut());
         let mut ehf = [EHF; L_FRAME];
-        let mut out = [0i16; MAX_SERIAL_SIZE + 2];
-        let mut ft = 0;
-        unsafe {
-            AMREncodeInit(&mut enc, &mut sid, 0);
-            AMREncode(
-                enc,
-                sid,
-                mode as i32,
-                ehf.as_mut_ptr(),
-                out.as_mut_ptr().cast(),
-                &mut ft,
-                2,
-            );
-            AMREncodeExit(&mut enc, &mut sid);
-        }
+        let mut out = [0i16; opencore_sys::ETS_WORDS];
+        opencore_sys::NbEncoder::new(false).encode_ets(mode as i32, &mut ehf, &mut out);
         let bits: [i16; MAX_SERIAL_SIZE] = out[1..=MAX_SERIAL_SIZE].try_into().unwrap();
         let mut prm = [0i16; MAX_PRM_SIZE + 1];
         let n = bits2prm(mode, &bits, &mut prm);
@@ -937,7 +894,8 @@ mod homing {
         }
     }
 
-    /// Regenerates `dhf_params.in`: `cargo test -p amr-nb print_dhf_params -- --ignored --nocapture`.
+    /// Regenerates `dhf_params.in`:
+    /// `cargo test -p amr-nb print_dhf_params -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn print_dhf_params() {
@@ -957,23 +915,15 @@ mod homing {
 /// first/update/bad, NO_DATA: the concealment paths), random modes and bits, mode switches.
 /// Random bits are never a decoder homing frame, so the reference's homing logic is idle.
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
 mod vs_ref {
     use super::*;
     use crate::testutil::Rng;
-    use std::ptr::null_mut;
-
-    use ref26073_sys::{
-        ref_Speech_Decode_Frame, ref_Speech_Decode_Frame_exit, ref_Speech_Decode_Frame_init,
-    };
 
     fn run(seed: u64, frames: usize) {
         use RxFrameType::*;
-        let _l = ref26073_sys::lock();
         let mut g = Rng::new(seed);
         let mut dec = Decoder::new();
-        let mut st = null_mut();
-        unsafe { ref_Speech_Decode_Frame_init(&mut st, c"Decoder".as_ptr().cast()) };
+        let mut c_dec = ref26073_sys::Decoder::new();
         let types = [
             SpeechGood,
             SpeechGood,
@@ -987,7 +937,7 @@ mod vs_ref {
             SidBad,
             NoData,
         ];
-        let (mut mode, mut prev_mode) = (Mode::MR122, Mode::MR122);
+        let mut mode = Mode::MR122;
         let mut ft = SpeechGood;
         for f in 0..frames {
             if g.u64().is_multiple_of(8) {
@@ -996,18 +946,13 @@ mod vs_ref {
             if g.u64().is_multiple_of(4) {
                 ft = types[(g.u64() % types.len() as u64) as usize];
             }
-            let mut bits: [i16; MAX_SERIAL_SIZE] = core::array::from_fn(|_| (g.u64() & 1) as i16);
+            let bits: [i16; MAX_SERIAL_SIZE] = core::array::from_fn(|_| (g.u64() & 1) as i16);
             let mut r = [0i16; L_FRAME];
             dec.decode(ft, mode, &bits, &mut r);
-            let m = if ft == NoData { prev_mode } else { mode };
-            prev_mode = m;
             let mut c = [0i16; L_FRAME];
-            unsafe {
-                ref_Speech_Decode_Frame(st, m as i32, bits.as_mut_ptr(), ft as i32, c.as_mut_ptr())
-            };
+            c_dec.decode(ft as i32, mode as i32, &bits, &mut c);
             assert_eq!(r, c, "seed {seed} frame {f}: {ft:?} {mode:?}");
         }
-        unsafe { ref_Speech_Decode_Frame_exit(&mut st) };
     }
 
     /// DTX muting with a low comfort-noise energy: a SID_UPDATE (random bits: log_en index
@@ -1016,14 +961,12 @@ mod vs_ref {
     /// `nb_decode_vs_ref` after 30 min.
     #[test]
     fn decoder_matches_ref_through_dtx_mute() {
-        let _l = ref26073_sys::lock();
         let mut g = Rng::new(61);
         for seed in 0..20 {
             let mut dec = Decoder::new();
-            let mut st = null_mut();
-            unsafe { ref_Speech_Decode_Frame_init(&mut st, c"Decoder".as_ptr().cast()) };
+            let mut c_dec = ref26073_sys::Decoder::new();
             let mode = Mode::ALL[(g.u64() % 8) as usize];
-            let mut sid: [i16; MAX_SERIAL_SIZE] = core::array::from_fn(|_| (g.u64() & 1) as i16);
+            let sid: [i16; MAX_SERIAL_SIZE] = core::array::from_fn(|_| (g.u64() & 1) as i16);
             for f in 0..130 {
                 let ft = if f == 0 {
                     RxFrameType::SidUpdate
@@ -1033,18 +976,39 @@ mod vs_ref {
                 let mut r = [0i16; L_FRAME];
                 dec.decode(ft, mode, &sid, &mut r);
                 let mut c = [0i16; L_FRAME];
-                unsafe {
-                    ref_Speech_Decode_Frame(
-                        st,
-                        mode as i32,
-                        sid.as_mut_ptr(),
-                        ft as i32,
-                        c.as_mut_ptr(),
-                    )
-                };
+                c_dec.decode(ft as i32, mode as i32, &sid, &mut c);
                 assert_eq!(r, c, "seed {seed} frame {f}: {ft:?} {mode:?}");
             }
-            unsafe { ref_Speech_Decode_Frame_exit(&mut st) };
+        }
+    }
+
+    /// 166 s of a steady tone, then changing sounds: `cb_gain_average` counts the subframes since
+    /// the last change, and the C's count stops at 32767 (8192 frames).
+    #[test]
+    fn decoder_matches_ref_after_a_long_steady_sound() {
+        use crate::encoder::{Dtx, Encoder};
+        for mode in [Mode::MR475, Mode::MR67, Mode::MR102] {
+            let mut enc = Encoder::new(Dtx::Off);
+            let mut dec = Decoder::new();
+            let mut c_dec = ref26073_sys::Decoder::new();
+            let mut g = Rng::new(5);
+            let (mut hz, mut noise) = (440.0, 0);
+            for f in 0..8400 {
+                if f >= 8250 && f % 10 == 0 {
+                    hz = 100.0 + (g.u64() % 3000) as f64;
+                    noise = 1 + g.u64() % 4000;
+                }
+                let pcm: [i16; L_FRAME] = core::array::from_fn(|i| {
+                    let t = core::f64::consts::TAU * hz * (f * L_FRAME + i) as f64 / 8000.0;
+                    (6000.0 * t.sin()) as i16 + (g.u64() % (noise + 1)) as i16
+                });
+                let bits = enc.encode(mode, &pcm).bits;
+                let mut r = [0i16; L_FRAME];
+                dec.decode(RxFrameType::SpeechGood, mode, &bits, &mut r);
+                let mut c = [0i16; L_FRAME];
+                c_dec.decode(RxFrameType::SpeechGood as i32, mode as i32, &bits, &mut c);
+                assert_eq!(r, c, "frame {f}: {mode:?}");
+            }
         }
     }
 

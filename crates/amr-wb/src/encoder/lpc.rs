@@ -599,7 +599,8 @@ pub(crate) fn qisf_ns(isf1: &[i16; M], isf_q: &mut [i16; M], indice: &mut [i16; 
 mod vs_ref {
     use super::*;
     use crate::encoder::filters::vs_ref::signal;
-    use crate::testutil::{Rng, with_ref};
+    use crate::testutil::Rng;
+    use ref26173_sys::with_ref;
 
     use ref26173_sys::{
         refwb_Autocorr, refwb_Az_isp, refwb_Isp_isf, refwb_Lag_window, refwb_Levinson,
@@ -753,7 +754,8 @@ mod vs_ref {
 mod vs_ref_direct {
     use super::*;
     use crate::encoder::filters::vs_ref::lpc;
-    use crate::testutil::{Rng, with_ref};
+    use crate::testutil::Rng;
+    use ref26173_sys::with_ref;
 
     use ref26173_sys::{refwb_Az_isp, refwb_Levinson};
 

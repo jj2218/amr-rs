@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rank the Rust codec's functions by self cost (callgrind instructions, one bench rep;
-# BENCH=dec or BENCH=enc profiles one side, BENCH_MODE=<mode> one mode, e.g. 102).
+# BENCH=dec or BENCH=enc profiles one side, all: every codec × side; BENCH_MODE=<mode> one mode).
 # Fat LTO inlines nearly everything into Decoder::decode, so the ranking build is a copy of
 # the workspace with #[inline(never)] on every function of the crate (CRATE=, default the first codec present) (basic_op stays inlined, so
 # operator cost lands on its caller). Instructions are a guide, not time: confirm with
@@ -11,6 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/lib.sh
+by_side "$0"
 crate=${CRATE:-$(first_codec)}  # CRATE=<codec>: another one present
 mod=${crate//-/_}
 src=target/profile-src

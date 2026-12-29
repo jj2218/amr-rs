@@ -26,6 +26,7 @@ run amr-wb --test enc_conformance
 WB_STRESS_STREAMS=200 run amr-wb --test vs_ref
 run amr-wb --test enc_vs_ref
 run lc3 --test conformance
+run lc3 --test vs_c
 # the C-oracle unit tests are behind cfg(oracle) (not in the published .crate)
 oracle() { RUSTFLAGS="${RUSTFLAGS:-} --cfg oracle" CARGO_TARGET_DIR=target/conform-oracle run "$@"; }
 oracle vorbis-enc --lib analysis::vs_c

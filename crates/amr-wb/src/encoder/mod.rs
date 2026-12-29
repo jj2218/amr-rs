@@ -1,7 +1,7 @@
 //! The AMR-WB encoder (3GPP TS 26.190), ported from vo-amrwbenc 0.1.3 (Apache-2.0) with the
 //! TS 26.173 reference's semantics (vo's `vo_*` macros wrap where the reference saturates),
-//! including CR 26.173-0032 (pitch-gain clipping at 6.60/8.85) and -0036 (`c4t64fx`
-//! saturation), which vo-amrwbenc predates.
+//! including CR 26.173-0032 (pitch-gain clipping at 6.60/8.85) and -0036 (`c4t64fx`'s
+//! impulse-response scaling), which vo-amrwbenc predates.
 // Faithful ports: index loops and the C argument lists.
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
@@ -14,7 +14,7 @@ mod filters;
 #[cfg(all(test, oracle))]
 mod kern;
 mod lpc;
-mod ops;
+pub(crate) mod ops;
 mod pitch;
 mod pitch_ol;
 mod preprocess;
@@ -68,7 +68,7 @@ impl From<TxFrameType> for RxFrameType {
 }
 
 /// Discontinuous transmission (TS 26.193) and the voice activity detector (TS 26.194) it uses.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Dtx {
     /// Every frame is a speech frame.
     #[default]
@@ -94,7 +94,8 @@ pub enum Dtx {
 /// let mut out = [0i16; L_FRAME];
 /// dec.decode(f.frame_type, f.mode, &f.bits, &mut out);
 /// // silence: after the VAD's hangover, comfort noise (SID) and NO_DATA frames
-/// let types: Vec<_> = (0..30).map(|_| enc.encode(Mode::MD1265, &[0; L_FRAME]).frame_type).collect();
+/// let types: Vec<_> =
+///     (0..30).map(|_| enc.encode(Mode::MD1265, &[0; L_FRAME]).frame_type).collect();
 /// assert!(types.contains(&RxFrameType::SidFirst) && types[29] == RxFrameType::NoData);
 /// ```
 #[derive(Clone)]
@@ -109,6 +110,7 @@ pub struct Encoder {
 impl Encoder {
     /// An encoder in its initial (homed) state; `dtx` selects discontinuous transmission
     /// (comfort noise) with voice activity detection.
+    #[must_use]
     pub fn new(dtx: Dtx) -> Self {
         Self {
             st: Box::new(CoderState::new()),

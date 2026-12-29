@@ -1,7 +1,7 @@
 //! Adaptive phase dispersion / anti-sparseness processing (`dec/ph_disp.cpp`).
 
 use super::{CodecMode, L_SUBFR};
-use crate::basic_op::{Flag, MAX_32, MIN_32, add, l_add, l_mult, l_shl, round};
+use crate::basic_op::{Flag, MAX_32, MIN_32, l_shl, round};
 use crate::tables::{PH_IMP_LOW, PH_IMP_LOW_MR795, PH_IMP_MID, PH_IMP_MID_MR795};
 use CodecMode::{MR74, MR102, MR122, MR795};
 
@@ -22,15 +22,10 @@ pub(crate) struct PhDispState {
 }
 
 impl PhDispState {
+    /// `ph_disp_reset` (the C's return value is always 0: its NULL check has no Rust equivalent).
     pub(crate) fn reset(&mut self) {
-        ph_disp_reset(self);
+        *self = Self::default();
     }
-}
-
-/// `ph_disp_reset` (always returns 0: the C NULL check has no Rust equivalent).
-pub(crate) fn ph_disp_reset(state: &mut PhDispState) -> i16 {
-    *state = PhDispState::default();
-    0
 }
 
 /// `ph_disp_lock`
@@ -200,7 +195,7 @@ pub(crate) fn total_exc<const MAC: bool>(
         let sum = a.wrapping_add(b);
         let f = ((a ^ sum) & (b ^ sum)) < 0;
         let s = if f { (a >> 31) ^ MAX_32 } else { sum };
-        let t = l_shl(s, shift, &mut false);
+        let t = l_shl(s, shift);
         let ro = t > MAX_32 - 0x8000;
         *xi = if ro {
             i16::MAX
@@ -243,11 +238,10 @@ fn add_scaled(dst: &mut [i16; L_SUBFR], imp: &[i16; L_SUBFR], c: i16) -> bool {
 }
 
 #[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 mod vs_ref {
     use super::*;
     use crate::testutil::{N, Rng};
-    use opencore_sys as _;
 
     /// Mirror of C `ph_dispState`.
     #[repr(C)]
@@ -260,13 +254,8 @@ mod vs_ref {
         onset: i16,
     }
 
-    /// Opaque storage for C `CommonAmrTbls` (34 table pointers), filled by `get_const_tbls`.
-    #[repr(C)]
-    struct CTbls([*const i16; 34]);
-
     // The TS 26.073 reference, in the shape of the opencore functions these tests were written
-    // against (`o`: its overflow flag; tables unused). opencore only for its table set.
-    use opencore_sys::get_const_tbls;
+    // against (`o`: its overflow flag).
     use ref26073_sys::with_ref;
     use ref26073_sys::{ref_ph_disp, ref_ph_disp_lock, ref_ph_disp_release, ref_ph_disp_reset};
     unsafe fn c_ph_disp_reset(s: *mut CState) -> i16 {
@@ -288,7 +277,6 @@ mod vs_ref {
         inno: *mut i16,
         pitch_fac: i16,
         tmp_shift: i16,
-        _tbls: *mut CTbls,
         o: *mut i32,
     ) {
         unsafe {
@@ -343,11 +331,10 @@ mod vs_ref {
     #[test]
     fn ph_disp_vs_ref() {
         let mut g = Rng::new(30);
-        let mut tbls = CTbls([core::ptr::null(); 34]);
-        unsafe { get_const_tbls((&raw mut tbls).cast()) };
         let mut r = PhDispState::default();
         let mut c = CState::default();
-        assert_eq!(ph_disp_reset(&mut r), unsafe { c_ph_disp_reset(&mut c) });
+        r.reset();
+        assert_eq!(unsafe { c_ph_disp_reset(&mut c) }, 0);
         for n in 0..N {
             match g.u64() % 64 {
                 0 => {
@@ -396,7 +383,6 @@ mod vs_ref {
                     ci.as_mut_ptr(),
                     pitch_fac,
                     tmp_shift,
-                    &mut tbls,
                     &mut co,
                 )
             };
@@ -493,7 +479,8 @@ mod vs_ref {
             cls[0] += (p == 0x4000_0000) as u32;
             unsafe {
                 let a = shim_L_mult(*xi, pf, &mut o);
-                // TS 26.073 accumulates with L_mac at both call sites (`mac` doesn't change the result)
+                // TS 26.073 accumulates with L_mac at both call sites (`mac` doesn't change the
+                // result)
                 if mac {
                     cls[1] += (r == 0x4000_0000) as u32;
                     cls[2] += (a == r && a.checked_add(r << 1).is_none()) as u32;

@@ -5,7 +5,10 @@
 //!
 //! The reference keeps its overflow flag in one global (`ref_Overflow`), shared by every
 //! thread: hold [`lock`] while calling into it (tests run in parallel).
-#![allow(unsafe_code, non_upper_case_globals, non_snake_case, missing_docs)]
+#![allow(non_upper_case_globals, non_snake_case)]
+
+/// The workbench's `.cache/` (the main checkout's from a git worktree): the downloads.
+pub const CACHE_DIR: &str = env!("CACHE_DIR");
 
 use std::ffi::c_void;
 use std::sync::{Mutex, MutexGuard};
@@ -48,6 +51,131 @@ pub unsafe fn with_ref<T>(o: *mut i32, f: impl FnOnce() -> T) -> T {
         unsafe { *o |= overflow() as i32 };
     }
     r
+}
+
+/// Bits of the largest frame (`MAX_SERIAL_SIZE`, MR122).
+pub const SERIAL: usize = 244;
+/// Samples per frame (`L_FRAME`).
+pub const FRAME: usize = 160;
+/// `RX_NO_DATA` (`frame.h`): a frame without a mode of its own.
+const RX_NO_DATA: i32 = 7;
+
+/// The reference decoder (`Speech_Decode_Frame`) as `decoder.c` drives it: a NO_DATA frame takes
+/// the previous frame's mode (the reference never initialises it, `sp_dec.h`: MR475 here, as
+/// the Rust decoder). No homing: callers stop at a homing frame. Each call holds [`lock`].
+pub struct Decoder {
+    st: *mut c_void,
+    prev_mode: i32,
+}
+
+impl Decoder {
+    pub fn new() -> Self {
+        let mut st = std::ptr::null_mut();
+        let _l = lock();
+        // SAFETY: the init writes a freshly allocated state into `st`.
+        let e = unsafe { ref_Speech_Decode_Frame_init(&mut st, c"Decoder".as_ptr().cast()) };
+        assert!(e == 0 && !st.is_null(), "Speech_Decode_Frame_init: {e}");
+        Self { st, prev_mode: 0 }
+    }
+
+    /// Decodes one frame of `frame_type` (`enum RXFrameType`) at `mode` (`enum Mode`, 0..=7).
+    pub fn decode(
+        &mut self,
+        frame_type: i32,
+        mode: i32,
+        bits: &[i16; SERIAL],
+        out: &mut [i16; FRAME],
+    ) {
+        let mode = if frame_type == RX_NO_DATA {
+            self.prev_mode
+        } else {
+            mode
+        };
+        self.prev_mode = mode;
+        let mut serial = *bits;
+        let _l = lock();
+        // SAFETY: `serial` holds the largest frame's bits, `out` one frame, `st` is live.
+        unsafe {
+            ref_Speech_Decode_Frame(
+                self.st,
+                mode,
+                serial.as_mut_ptr(),
+                frame_type,
+                out.as_mut_ptr(),
+            )
+        };
+    }
+}
+
+impl Default for Decoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        let _l = lock();
+        // SAFETY: `st` came from the init and is freed once.
+        unsafe { ref_Speech_Decode_Frame_exit(&mut self.st) };
+    }
+}
+
+/// The reference encoder (`Speech_Encode_Frame` + `sid_sync`) as `coder.c` drives it: the TX
+/// frame type beside the bits. No homing: callers stop at a homing frame. Each call holds
+/// [`lock`].
+pub struct Encoder {
+    st: *mut c_void,
+    sid: *mut c_void,
+}
+
+impl Encoder {
+    pub fn new(dtx: bool) -> Self {
+        let (mut st, mut sid) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let _l = lock();
+        // SAFETY: each init writes a freshly allocated state.
+        let e = unsafe {
+            ref_Speech_Encode_Frame_init(&mut st, i32::from(dtx), c"encoder".as_ptr().cast())
+                | ref_sid_sync_init(&mut sid)
+        };
+        assert!(
+            e == 0 && !st.is_null() && !sid.is_null(),
+            "encoder init: {e}"
+        );
+        Self { st, sid }
+    }
+
+    /// Encodes one frame at `mode` (`enum Mode`, 0..=7): the TX type (`TX_SPEECH_GOOD` 0,
+    /// `TX_SID_FIRST` 1, `TX_SID_UPDATE` 2, `TX_NO_DATA` 3) and the frame's bits.
+    pub fn encode(&mut self, mode: i32, speech: &[i16; FRAME]) -> (i32, [i16; SERIAL]) {
+        let mut pcm = *speech; // the C overwrites its input
+        let mut serial = [0i16; SERIAL];
+        let (mut used, mut tx) = (0, 0);
+        let _l = lock();
+        // SAFETY: `pcm` holds one frame, `serial` the largest frame's bits, the states are live.
+        unsafe {
+            ref_Speech_Encode_Frame(
+                self.st,
+                mode,
+                pcm.as_mut_ptr(),
+                serial.as_mut_ptr(),
+                &mut used,
+            );
+            ref_sid_sync(self.sid, used, &mut tx);
+        }
+        (tx, serial)
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        let _l = lock();
+        // SAFETY: the states came from the inits and are freed once.
+        unsafe {
+            ref_Speech_Encode_Frame_exit(&mut self.st);
+            ref_sid_sync_exit(&mut self.sid);
+        }
+    }
 }
 
 unsafe extern "C" {
@@ -315,6 +443,7 @@ unsafe extern "C" {
 
     // lsp_lsf.c
     pub fn ref_Lsf_lsp(lsf: *const i16, lsp: *mut i16, m: i16);
+    pub fn ref_Lsf_wt(lsf: *mut i16, wf: *mut i16);
     pub fn ref_Lsp_lsf(lsp: *const i16, lsf: *mut i16, m: i16);
 
     // mac_32.c

@@ -5,8 +5,8 @@ description = "Pure-Rust, bit-exact AMR-WB (3GPP TS 26.173, ITU-T G.722.2) speec
 keywords = ["amr", "amr-wb", "speech", "codec", "3gpp"]
 categories = ["multimedia::audio", "multimedia::encoding", "encoding"]
 readme = "README.md"
-# The tests and benches need the C oracles and vectors (dev-only path crates): not packaged.
-exclude = ["tests/", "benches/"]
+# the oracle tests (C dev-dependencies, 3GPP vectors) stay home; robust.rs and reset.rs ship
+exclude = ["tests/conformance.rs", "tests/enc_conformance.rs", "tests/vs_ref.rs", "tests/enc_vs_ref.rs", "tests/common/", "benches/"]
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

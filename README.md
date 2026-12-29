@@ -20,7 +20,7 @@ with the command that reproduces it: [`docs/RESULTS.md`](docs/RESULTS.md).
 
 ## Development
 Needs a stable Rust toolchain (pinned in `rust-toolchain.toml`, installed by rustup), [`just`](https://github.com/casey/just),
-a C compiler, `nm`/`objcopy` (binutils), `curl` and `unzip`.
+a C compiler, `nm`/`objcopy` (binutils), `curl`, `unzip` and `python3`.
 
 ```sh
 just check     # the full gate: guard, fmt, clippy, docs, tests against the oracles
@@ -30,8 +30,8 @@ just --list    # everything else (fuzz, profile, ...)
 ```
 
 **Oracles.** The tests compare against the 3GPP test vectors (TS 26.074, TS 26.174), the 3GPP
-reference C (TS 26.073, TS 26.173) and opencore-amr 0.1.6. `just check` downloads them on first use into the
-gitignored `.cache/` and verifies each against a pinned SHA-256. The 3GPP material is "all
+reference C (TS 26.073, TS 26.173) and opencore-amr 0.1.6. `just check` downloads them on first use
+into the gitignored `.cache/` and verifies each against a pinned SHA-256. The 3GPP material is "all
 rights reserved": it is used as a test oracle only, never committed, never ported from. The
 codecs are ported from opencore-amr (Apache-2.0).
 

@@ -3,7 +3,7 @@
 # instructions, then the listing in target/asm.s. Use it when a kernel is slower than its vector
 # work suggests (index math, spills, unaligned reloads, SLP across the wrong loop showed up this
 # way). Usage: scripts/asm.sh <symbol regex>, e.g. 'cor_h_tm.*avx2_copy' or 'simd::cor_h_tm>'.
-# Portable path: RUSTFLAGS="--cfg portable". CRATE=<crate>: another codec (default amr-nb).
+# Portable path: RUSTFLAGS="--cfg portable". CRATE=<crate>: another codec.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/lib.sh

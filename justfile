@@ -5,28 +5,37 @@ default:
     @just --list
 
 # The full gate: export guard, format, lint, tests against the oracles (downloaded into .cache/)
-check:
-    @bash scripts/check.sh
+check: rules fmt-check lint test
 
 # Export guard: no third-party source, vectors or stray files in the repo
 rules:
     @bash scripts/export-guard.sh
 
-# The published codec crates present in this checkout (`crates/*/` but the `-sys` oracles), as
-# `-p` arguments: recipe bodies stay the same in every product (a product's justfile copies them;
-# doctor compares them). FEATURED: those with cargo features (a `--no-default-features` pass).
-export CODECS := `for c in crates/*/; do c=${c%/}; c=${c#crates/}; case $c in *-sys) ;; *) printf -- '-p %s ' $c ;; esac; done; true`
-export FEATURED := `for c in crates/*/; do c=${c%/}; c=${c#crates/}; case $c in *-sys) ;; *) grep -q '^\[features\]' crates/$c/Cargo.toml && printf -- '-p %s ' $c ;; esac; done; true`
+# The published codec crates present in this checkout (scripts/lib.sh), as `-p` arguments:
+# recipe bodies stay the same in every product (a product's justfile copies them; doctor
+# compares them). FEATURED: those with cargo features (a `--no-default-features` pass).
+export CODECS := `bash -c '. scripts/lib.sh && codecs | p_args'`
+export FEATURED := `bash -c '. scripts/lib.sh && featured | p_args'`
 
+# Format check: the workspace and each fuzz workspace
 fmt-check:
     cargo fmt --all --check
     for m in fuzz/*/Cargo.toml; do cargo fmt --manifest-path "$m" --check || exit 1; done
 
-lint: oracles msrv
+# Clippy on every target and configuration (the oracles' tests included), fuzz targets, docs
+lint: oracles msrv lint-lib
     RUSTFLAGS="--cfg oracle" cargo clippy --workspace --all-targets --locked -- -D warnings
     RUSTFLAGS="--cfg oracle --cfg portable" CARGO_TARGET_DIR=target/portable cargo clippy $CODECS --all-targets --locked -- -D warnings
     [ -z "$FEATURED" ] || RUSTFLAGS="--cfg oracle" CARGO_TARGET_DIR=target/nofeat cargo clippy $FEATURED --no-default-features --all-targets --locked -- -D warnings
     for m in fuzz/*/Cargo.toml; do cargo clippy --manifest-path "$m" --locked -- -D warnings || exit 1; done
+
+# The oracle-free half of lint (what product CI runs): the libraries' clippy with runtime
+# dispatch, portable, without features and on aarch64; docs
+lint-lib:
+    cargo clippy -q $CODECS --lib --locked -- -D warnings
+    RUSTFLAGS="--cfg portable" CARGO_TARGET_DIR=target/portable cargo clippy -q $CODECS --lib --locked -- -D warnings
+    RUSTFLAGS="--cfg portable --cfg no_intrinsics" CARGO_TARGET_DIR=target/noint cargo clippy -q $CODECS --lib --locked -- -D warnings
+    [ -z "$FEATURED" ] || CARGO_TARGET_DIR=target/nofeat cargo clippy -q $FEATURED --lib --no-default-features --locked -- -D warnings
     cargo clippy -q $CODECS --lib --locked --target aarch64-unknown-linux-gnu -- -D warnings
     RUSTDOCFLAGS="-D warnings" cargo doc -q $CODECS --no-deps --locked
 
@@ -39,9 +48,9 @@ msrv:
     CARGO_TARGET_DIR=target/msrv cargo "+$v" check -q $CODECS --lib --locked
     echo "msrv: $(sed "s/-p //g" <<<"$CODECS")build with Rust $v"
 
-# scripts/test.sh: the default build (AMR: runtime AVX2 dispatch; LC3: baseline SSE2 kernels) and
-# the portable path (--cfg portable: src/simd.rs compiled out); with AMR-NB also its vectors on
-# the SSE2 kernels' array forms (the non-x86 bodies). One line per run, a failing run's whole log.
+# scripts/test.sh: the default build (runtime AVX2 dispatch; AMR-NB, LC3: baseline SSE2 kernels),
+# without the dispatch (--cfg portable), and without any intrinsics (--cfg no_intrinsics: AMR-NB's
+# vectors, LC3's tests on the kernels' portable bodies). One line per run, a failing run's whole log.
 # The codec tests against their C oracles (fetched and cached in .cache/), in parallel
 test: oracles
     @bash scripts/test.sh
@@ -49,6 +58,16 @@ test: oracles
 # The tests and conformance on aarch64: cross-built, each test binary under qemu-aarch64 (the portable code; correctness only, qemu timing means nothing; C-oracle-only tests skipped; ~15 min)
 test-aarch64: oracles
     @TARGET=aarch64 bash scripts/test.sh
+
+# The SIMD kernels' differential tests under Miri (nightly; installs it): undefined behaviour in
+# the intrinsics code fails the run
+miri:
+    @bash scripts/miri.sh
+
+# The AMR vectors on a CPU without AVX2 (qemu-x86_64 -cpu Nehalem): the runtime dispatch's
+# fallbacks as shipped (`portable` compiles the dispatch out instead; correctness only; ~8 min)
+test-nehalem: oracles
+    @TARGET=nehalem bash scripts/test.sh
 
 # Fetch every oracle, vector set and test input (SHA-verified, cached in .cache/): what the
 # tests, conformance, benches, fuzzing and mutation runs read
@@ -75,11 +94,11 @@ asm symbol:
 perf: oracles
     @bash scripts/perf.sh
 
-# Rank the Rust codec's functions by self cost (callgrind, no-inline copy; CRATE=<codec>, BENCH=dec|enc, BENCH_MODE=<mode>: one mode)
+# Rank the Rust codec's functions by self cost (callgrind, no-inline copy; CRATE=<codec>, BENCH=dec|enc|all, BENCH_MODE=<mode>: one mode)
 profile: oracles
     @bash scripts/profile.sh
 
-# Fuzz (nightly + cargo-fuzz, installed on first use; fuzz/<product>/), each codec vs its C oracle: AMR (nb_*, wb_*) the rfc4867 readers, the decoder and the encoder vs the 3GPP reference C; lc3_decode_vs_c, lc3_encode_vs_c: the LC3 decoder and encoder vs liblc3; lc3_api: any configuration, PCM and bytes, no panic; vorbis_encode_vs_c: the Vorbis encoder vs aoTuV; vorbis_encode_api: any f32 and configuration, no panic, lewton decodes; lsr_vs_c: sample-rate vs strict libsamplerate (process and callback APIs); lsr_api: any call sequence, a panicking callback, no panic
+# Fuzz one target, a product's (fuzz/<product>/) or all (nightly + cargo-fuzz, installed on first use), each codec vs its C oracle: AMR (nb_*, wb_*) the rfc4867 readers, the decoder and the encoder vs the 3GPP reference C; lc3_decode_vs_c, lc3_encode_vs_c: the LC3 decoder and encoder vs liblc3; lc3_api: any configuration, PCM and bytes, no panic; vorbis_encode_vs_c: the Vorbis encoder vs aoTuV; vorbis_encode_api: any f32 and configuration, no panic, lewton decodes; lsr_vs_c: sample-rate vs strict libsamplerate (process and callback APIs); lsr_api: any call sequence, a panicking callback, no panic
 [positional-arguments]
 fuzz target="all" seconds="60": oracles
     @bash scripts/fuzz.sh "$1" "$2"
@@ -88,9 +107,7 @@ fuzz target="all" seconds="60": oracles
 opencore:
     @bash scripts/opencore.sh
 
-# Regenerate the codec crates' src/tables.rs from the opencore C tables (amr-wb's enc_tables.rs: vo-amrwbenc's)
-gen-tables: opencore
-    @python3 -I scripts/gen_tables.py nb .cache/opencore/opencore-amr-0.1.6/opencore/codecs_v2/audio/gsm_amr/amr_nb crates/amr-nb/src/tables.rs
-    @python3 -I scripts/gen_tables.py wb .cache/opencore/opencore-amr-0.1.6/opencore/codecs_v2/audio/gsm_amr/amr_wb crates/amr-wb/src/tables.rs
-    @python3 -I scripts/gen_tables.py wbenc .cache/opencore/vo-amrwbenc-0.1.3/amrwbenc crates/amr-wb/src/enc_tables.rs crates/amr-wb/src/tables.rs
-    @rustfmt --edition 2024 crates/amr-nb/src/tables.rs crates/amr-wb/src/tables.rs crates/amr-wb/src/enc_tables.rs
+# Regenerate the AMR crates' src/tables.rs from the opencore C tables (amr-wb's enc_tables.rs: vo-amrwbenc's; scripts/gen_tables.py; ROOT: write under it instead)
+[positional-arguments]
+amr-tables root="": opencore
+    @bash scripts/tables.sh amr $1

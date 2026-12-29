@@ -135,7 +135,8 @@ mod vs_ref {
     use crate::cnst::L_SUBFR;
     use crate::encoder::filters::vs_ref::signal;
     use crate::encoder::pitch::g_pitch;
-    use crate::testutil::{Rng, with_ref};
+    use crate::testutil::Rng;
+    use ref26173_sys::with_ref;
 
     use ref26173_sys::refwb_Q_gain2;
 

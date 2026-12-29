@@ -10,16 +10,15 @@
 //! one back into PCM; [`rfc4867`] converts frames to and from bytes.
 //!
 //! ```
-//! use amr_nb::{Decoder, Dtx, Encoder, Mode, rfc4867};
+//! use amr_nb::{Decoder, Dtx, Encoder, L_FRAME, Mode, rfc4867};
 //!
 //! // Encode one second of a 440 Hz tone at 12.2 kbit/s and store it as an `.amr` file.
 //! let pcm: Vec<i16> = (0..8000)
 //!     .map(|n| (8000.0 * (n as f64 * 440.0 * std::f64::consts::TAU / 8000.0).sin()) as i16)
 //!     .collect();
 //! let mut enc = Encoder::new(Dtx::Off);
-//! let frames: Vec<rfc4867::Frame> = pcm
-//!     .chunks_exact(160)
-//!     .map(|chunk| enc.encode(Mode::MR122, chunk.try_into().unwrap()))
+//! let frames: Vec<rfc4867::Frame> = pcm.as_chunks::<L_FRAME>().0.iter()
+//!     .map(|frame| enc.encode(Mode::MR122, frame))
 //!     .collect();
 //! let file = rfc4867::write_storage(&frames)?;
 //! assert_eq!(file.len(), 6 + 50 * 32); // magic, then 32 octets per 12.2 kbit/s frame
@@ -29,15 +28,13 @@
 //! let mut out = Vec::new();
 //! for frame in rfc4867::read_storage(&file)? {
 //!     let f = frame?;
-//!     let mut samples = [0i16; 160];
+//!     let mut samples = [0i16; L_FRAME];
 //!     dec.decode(f.frame_type, f.mode, &f.bits, &mut samples);
 //!     out.extend_from_slice(&samples);
 //! }
 //! assert_eq!(out.len(), pcm.len());
 //! # Ok::<(), rfc4867::Error>(())
 //! ```
-
-#![deny(missing_docs)]
 
 mod basic_op;
 mod cnst;
@@ -63,8 +60,8 @@ mod tables;
 
 pub mod rfc4867;
 
-pub use cnst::{L_FRAME, Mode, SID_BITS};
-pub use decoder::{Decoder, MAX_SERIAL_SIZE, RxFrameType};
+pub use cnst::{L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType, SID_BITS};
+pub use decoder::Decoder;
 pub use encoder::{Dtx, Encoder};
 
 #[cfg(test)]

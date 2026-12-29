@@ -13,18 +13,12 @@ TGZ=$DIR/opencore-amr-0.1.6.tar.gz
 
 source scripts/fetch.sh
 fetch "$URL" "$SHA" "$TGZ"
-if [ ! -f "$DIR/.unpacked" ]; then
-  rm -rf "$DIR/opencore-amr-0.1.6"
-  tar xzf "$TGZ" -C "$DIR"
-  touch "$DIR/.unpacked"
-fi
+untar() { rm -rf "$DIR/opencore-amr-0.1.6" && tar xzf "$TGZ" -C "$DIR"; }
+unpack "$DIR/.unpacked" "$SHA" untar
 VO_URL=https://downloads.sourceforge.net/project/opencore-amr/vo-amrwbenc/vo-amrwbenc-0.1.3.tar.gz
 VO_SHA=5652b391e0f0e296417b841b02987d3fd33e6c0af342c69542cbb016a71d9d4e
 VO_TGZ=$DIR/vo-amrwbenc-0.1.3.tar.gz
 fetch "$VO_URL" "$VO_SHA" "$VO_TGZ"
-if [ ! -f "$DIR/.vo-unpacked" ]; then
-  rm -rf "$DIR/vo-amrwbenc-0.1.3"
-  tar xzf "$VO_TGZ" -C "$DIR"
-  touch "$DIR/.vo-unpacked"
-fi
+untar_vo() { rm -rf "$DIR/vo-amrwbenc-0.1.3" && tar xzf "$VO_TGZ" -C "$DIR"; }
+unpack "$DIR/.vo-unpacked" "$VO_SHA" untar_vo
 echo "opencore: ok ($DIR: opencore-amr-0.1.6, vo-amrwbenc-0.1.3; sha256 verified)"

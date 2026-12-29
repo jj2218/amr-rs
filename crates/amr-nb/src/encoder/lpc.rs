@@ -10,8 +10,8 @@ pub(crate) use crate::simd::{vq_pair, vq_pair_s, vq_subvec3, vq_subvec4};
 
 use super::layout::{Soa, cols, first_min, soa};
 use crate::basic_op::{
-    Flag, MAX_32, MIN_16, abs_s, add, div_s, l_extract, l_mac, l_msu, l_mult, l_shl, l_shr, mpy_32,
-    mpy_32_16, negate, norm_l, norm_s, round, shl, shr, sub,
+    Flag, MAX_32, MIN_16, abs_s, add, div_32, div_s, l_abs, l_comp, l_extract, l_mac, l_msu,
+    l_mult, l_shl, l_shr, mpy_32, mpy_32_16, negate, norm_l, norm_s, round, shl, shr, sub,
 };
 use crate::cnst::{CodecMode, M, MP1};
 use crate::lpc::{
@@ -30,33 +30,6 @@ const LSP_PRED_FAC_MR122: i32 = 21299;
 const GRID_POINTS: usize = 60;
 const NC: usize = M / 2;
 const PAST_RQ_INIT_SIZE: usize = 8;
-
-/// `(hi, lo)` double-precision split of a 32-bit value (the C's inline `L_Extract`).
-#[inline(always)]
-pub(super) fn split(x: i32) -> (i16, i16) {
-    let hi = (x >> 16) as i16;
-    (hi, ((x >> 1) - ((hi as i32) << 15)) as i16)
-}
-
-/// `L_abs` (opencore's branch-free variant: `L_abs(MIN_32) == MAX_32`).
-#[inline(always)]
-pub(crate) fn l_abs(x: i32) -> i32 {
-    let y = x.wrapping_sub((x < 0) as i32);
-    y ^ (y >> 31)
-}
-
-/// `Div_32`: `L_num / (denom_hi, denom_lo)`, both positive, `L_num < denom`.
-pub(crate) fn div_32(l_num: i32, denom_hi: i16, denom_lo: i16, ov: &mut Flag) -> i32 {
-    let approx = div_s(0x3fff, denom_hi);
-    let mut result = mpy_32_16(denom_hi, denom_lo, approx, ov);
-    result = 0x7fff_ffff - result;
-    let (hi, lo) = split(result);
-    result = mpy_32_16(hi, lo, approx, ov);
-    let (hi, lo) = split(result);
-    let (n_hi, n_lo) = split(l_num);
-    result = mpy_32(n_hi, n_lo, hi, lo, ov);
-    l_shl(result, 2, ov)
-}
 
 /// `Autocorr`: windowed autocorrelation `r[0..=m]` as `(r_h, r_l)`; returns the norm.
 pub(crate) fn autocorr(
@@ -88,7 +61,7 @@ pub(crate) fn autocorr(
     let mut sum = (exact as i32).wrapping_add(1);
     let norm = norm_l(sum);
     sum <<= norm;
-    (r_h[0], r_l[0]) = split(sum);
+    (r_h[0], r_l[0]) = l_extract(sum);
     // y zero-padded: every lag sums over the full window length (no remainder loops).
     assert!(m <= 16, "autocorr: LP order {m} > the padding");
     let mut yp = [0i16; L_WINDOW + 16];
@@ -97,17 +70,17 @@ pub(crate) fn autocorr(
     for g in (1..=m).step_by(4) {
         let d = crate::simd::dots4::<L_WINDOW>(&y, &yp, g);
         for (i, s) in (g..=m).zip(d) {
-            (r_h[i], r_l[i]) = split(s.wrapping_shl((norm + 1) as u32));
+            (r_h[i], r_l[i]) = l_extract(s.wrapping_shl((norm + 1) as u32));
         }
     }
     norm - overfl_shft
 }
 
 /// `Lag_window`: applies the lag window to `r[1..=m]`.
-pub(crate) fn lag_window(m: usize, r_h: &mut [i16], r_l: &mut [i16], ov: &mut Flag) {
+pub(crate) fn lag_window(m: usize, r_h: &mut [i16], r_l: &mut [i16]) {
     for i in 1..=m {
-        let x = mpy_32(r_h[i], r_l[i], LAG_H[i - 1], LAG_L[i - 1], ov);
-        (r_h[i], r_l[i]) = split(x);
+        let x = mpy_32(r_h[i], r_l[i], LAG_H[i - 1], LAG_L[i - 1]);
+        (r_h[i], r_l[i]) = l_extract(x);
     }
 }
 
@@ -145,17 +118,17 @@ pub(crate) fn levinson(
     if t1 > 0 {
         t0 = -t0; // L_negate: div_32's result is never MIN_32
     }
-    let (mut kh, mut kl) = split(t0);
+    let (mut kh, mut kl) = l_extract(t0);
     rc[0] = round(t0, ov);
     t0 >>= 4;
-    (ah[1], al[1]) = split(t0);
-    t0 = l_abs(mpy_32(kh, kl, kh, kl, ov));
+    (ah[1], al[1]) = l_extract(t0);
+    t0 = l_abs(mpy_32(kh, kl, kh, kl));
     t0 = 0x7fff_ffff - t0;
-    let (hi, lo) = split(t0);
-    t0 = mpy_32(rh[0], rl[0], hi, lo, ov);
+    let (hi, lo) = l_extract(t0);
+    t0 = mpy_32(rh[0], rl[0], hi, lo);
     let mut alp_exp = norm_l(t0);
     t0 <<= alp_exp;
-    let (mut alp_h, mut alp_l) = split(t0);
+    let (mut alp_h, mut alp_l) = l_extract(t0);
 
     for i in 2..=M {
         let mut t0: i32 = 0;
@@ -172,8 +145,8 @@ pub(crate) fn levinson(
         if t0 > 0 {
             t2 = l_negate(t2);
         }
-        t2 = l_shl(t2, alp_exp, ov);
-        (kh, kl) = split(t2);
+        t2 = l_shl(t2, alp_exp);
+        (kh, kl) = l_extract(t2);
         if i < 5 {
             rc[i - 1] = (t2.wrapping_add(0x8000) >> 16) as i16;
         }
@@ -193,24 +166,24 @@ pub(crate) fn levinson(
         anh[i] = (t2 >> 20) as i16;
         anl[i] = ((t2 >> 5) - ((anh[i] as i32) << 15)) as i16;
 
-        let mut t0 = l_abs(mpy_32(kh, kl, kh, kl, ov));
+        let mut t0 = l_abs(mpy_32(kh, kl, kh, kl));
         t0 = 0x7fff_ffff - t0;
-        let (hi, lo) = split(t0);
+        let (hi, lo) = l_extract(t0);
         t0 = (alp_h as i32 * lo as i32) >> 15;
         t0 = t0.wrapping_add((alp_l as i32 * hi as i32) >> 15);
         t0 = t0.wrapping_add(alp_h as i32 * hi as i32);
         t0 = t0.wrapping_shl(1);
         let j = norm_l(t0);
         t0 = t0.wrapping_shl(j as u32);
-        (alp_h, alp_l) = split(t0);
+        (alp_h, alp_l) = l_extract(t0);
         alp_exp += j;
         ah[1..=i].copy_from_slice(&anh[1..=i]);
         al[1..=i].copy_from_slice(&anl[1..=i]);
     }
     a[0] = 4096;
     for i in 1..=M {
-        let t0 = ((ah[i] as i32) << 15).wrapping_add(al[i] as i32);
-        a[i] = (t0.wrapping_add(0x2000) >> 14) as i16;
+        // TS 26.073 saturates |a| >= 8.0 (steady tones reach it); opencore wraps.
+        a[i] = round(l_shl(l_comp(ah[i], al[i], ov), 1), ov);
         st.old_a[i] = a[i];
     }
 }
@@ -237,14 +210,14 @@ pub(crate) fn lpc(
     let mut r_high = [0i16; MP1];
     if mode == CodecMode::MR122 {
         autocorr(x_12k2, M, &mut r_high, &mut r_low, &WINDOW_160_80);
-        lag_window(M, &mut r_high, &mut r_low, ov);
+        lag_window(M, &mut r_high, &mut r_low);
         levinson(st, &r_high, &r_low, &mut a[MP1..2 * MP1], &mut rc, ov);
         autocorr(x_12k2, M, &mut r_high, &mut r_low, &WINDOW_232_8);
-        lag_window(M, &mut r_high, &mut r_low, ov);
+        lag_window(M, &mut r_high, &mut r_low);
         levinson(st, &r_high, &r_low, &mut a[3 * MP1..], &mut rc, ov);
     } else {
         autocorr(x, M, &mut r_high, &mut r_low, &WINDOW_200_40);
-        lag_window(M, &mut r_high, &mut r_low, ov);
+        lag_window(M, &mut r_high, &mut r_low);
         levinson(st, &r_high, &r_low, &mut a[3 * MP1..], &mut rc, ov);
     }
 }
@@ -307,20 +280,20 @@ pub(super) fn chebps_exact(x: i16, f: &[i16; NC + 1], n: usize) -> i16 {
     let ov = &mut false;
     let (mut b2_h, mut b2_l) = (256i16, 0i16);
     let mut t0 = l_mac(l_mult(x, 512, ov), f[1], 8192, ov);
-    let (mut b1_h, mut b1_l) = l_extract(t0, ov);
+    let (mut b1_h, mut b1_l) = l_extract(t0);
     for &fi in &f[2..n] {
-        t0 = l_shl(mpy_32_16(b1_h, b1_l, x, ov), 1, ov);
+        t0 = l_shl(mpy_32_16(b1_h, b1_l, x, ov), 1);
         t0 = l_mac(t0, b2_h, MIN_16, ov);
         t0 = l_msu(t0, b2_l, 1, ov);
         t0 = l_mac(t0, fi, 8192, ov);
-        let (b0_h, b0_l) = l_extract(t0, ov);
+        let (b0_h, b0_l) = l_extract(t0);
         (b2_h, b2_l, b1_h, b1_l) = (b1_h, b1_l, b0_h, b0_l);
     }
     t0 = mpy_32_16(b1_h, b1_l, x, ov);
     t0 = l_mac(t0, b2_h, MIN_16, ov);
     t0 = l_msu(t0, b2_l, 1, ov);
     t0 = l_mac(t0, f[n], 4096, ov);
-    (l_shl(t0, 6, ov) >> 16) as i16
+    (l_shl(t0, 6) >> 16) as i16
 }
 
 /// `Az_lsp`: LPC coefficients `a[0..=M]` to LSPs; keeps `old_lsp` if fewer than M roots are
@@ -372,11 +345,11 @@ pub(crate) fn az_lsp(a: &[i16], lsp: &mut [i16], old_lsp: &[i16]) {
                 let exp = norm_s(y);
                 y = shl(y, exp, ov);
                 y = div_s(16383, y);
-                y = l_shr(l_mult(x, y, ov), sub(20, exp, ov), ov) as i16;
+                y = l_shr(l_mult(x, y, ov), sub(20, exp, ov)) as i16;
                 if sign < 0 {
                     y = negate(y);
                 }
-                sub(xlow, l_shr(l_mult(ylow, y, ov), 11, ov) as i16, ov)
+                sub(xlow, l_shr(l_mult(ylow, y, ov), 11) as i16, ov)
             };
             lsp[nf] = xint;
             xlow = xint;
@@ -401,7 +374,7 @@ pub(crate) fn lsf_wt(lsf: &[i16; M], wf: &mut [i16; M]) {
     for w in wf.iter_mut() {
         let wgt_fct = *w;
         let temp = wgt_fct.wrapping_sub(1843);
-        let wgt_fct = if temp > 0 {
+        let wgt_fct = if temp >= 0 {
             1843i16.wrapping_sub(((temp as i32 * 6242) >> 15) as i16)
         } else {
             3427i16.wrapping_sub(((wgt_fct as i32 * 28160) >> 15) as i16)
@@ -425,7 +398,7 @@ pub(crate) static MR515_3_SOA: Soa<4, 128> = soa(&MR515_3_LSF, 4);
 /// `simd::vq_subvec_sse2`, i16 lanes: SSE2 has no `pmulld`.)
 #[inline(always)]
 #[cfg_attr(
-    all(target_arch = "x86_64", portable, not(amr_nb_arrays)),
+    all(target_arch = "x86_64", portable, not(no_intrinsics)),
     allow(dead_code) // that build runs `simd::vq_subvec_sse2` only
 )]
 pub(crate) fn vq_subvec_portable<const D: usize, const VQ_W: usize>(
@@ -881,6 +854,31 @@ pub(crate) fn lsp(
         st.lsp_old_q = lsp_new_q;
     }
     written
+}
+
+/// `simd::vq_subvec_sse2` (the portable build's body, SSE2 on x86_64) is the lane form
+/// `vq_subvec_portable` on 3- and 4-wide codebooks: same index, same residual written; full-scale
+/// and zero weights (wrapping sums, ties).
+#[cfg(test)]
+#[test]
+fn vq_subvec_sse2_is_the_lane_form() {
+    let mut g = crate::testutil::Rng::new(44);
+    for n in 0..crate::testutil::N / 20 {
+        let r: [i16; 4] = std::array::from_fn(|_| g.i16() >> (g.u64() % 16));
+        let wf: [i16; 4] = std::array::from_fn(|_| match n % 3 {
+            0 => g.i16(),
+            1 => 0,
+            _ => (g.u64() % 20000) as i16,
+        });
+        let (mut a, mut b) = (r, r);
+        let ia = crate::simd::vq_subvec_sse2::<3>(&mut a, &cols(&DICO2_SOA), &wf);
+        let ib = vq_subvec_portable::<3, 16>(&mut b, &cols(&DICO2_SOA), &wf);
+        assert_eq!((ia, a), (ib, b), "3 {r:?} {wf:?}");
+        let (mut a, mut b) = (r, r);
+        let ia = crate::simd::vq_subvec_sse2::<4>(&mut a, &cols(&DICO3_SOA), &wf);
+        let ib = vq_subvec_portable::<4, 16>(&mut b, &cols(&DICO3_SOA), &wf);
+        assert_eq!((ia, a), (ib, b), "4 {r:?} {wf:?}");
+    }
 }
 
 #[cfg(all(test, oracle))]

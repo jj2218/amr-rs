@@ -212,13 +212,13 @@ pub(super) fn level_calculation(
     for i in count1..count2 {
         l_temp1 = l_mac(l_temp1, 1, abs_s(data[ind_m * i + ind_a]), ov);
     }
-    let shifted = l_shl(*sub_level as i32, sub(16, scale, ov), ov);
+    let shifted = l_shl(*sub_level as i32, sub(16, scale, ov));
     let mut l_temp2 = l_add(l_temp1, shifted, ov);
-    *sub_level = (l_shl(l_temp1, scale, ov) >> 16) as i16;
+    *sub_level = (l_shl(l_temp1, scale) >> 16) as i16;
     for i in 0..count1 {
         l_temp2 = l_mac(l_temp2, 1, abs_s(data[ind_m * i + ind_a]), ov);
     }
-    (l_shl(l_temp2, scale, ov) >> 16) as i16
+    (l_shl(l_temp2, scale) >> 16) as i16
 }
 
 pub(super) fn filter_bank(
@@ -504,13 +504,13 @@ pub(super) fn vad_decision(
         temp = shl(temp, s, ov);
         l_temp = l_mac(l_temp, temp, temp, ov);
     }
-    let mut snr_sum = (l_shl(l_temp, 6, ov) >> 16) as i16;
+    let mut snr_sum = (l_shl(l_temp, 6) >> 16) as i16;
     snr_sum = mult(snr_sum, INV_COMPLEN, ov);
     let mut l_temp: i32 = 0;
     for i in 0..COMPLEN {
         l_temp = l_add(l_temp, st.bckr_est[i] as i32, ov);
     }
-    let noise_level = (l_shl(l_temp, 13, ov) >> 16) as i16;
+    let noise_level = (l_shl(l_temp, 13) >> 16) as i16;
     let mut temp1 = sub(noise_level, VAD_P1, ov);
     temp1 = mult(VAD_SLOPE, temp1, ov);
     let vad_thr = add(temp1, VAD_THR_HIGH, ov).max(VAD_THR_LOW);

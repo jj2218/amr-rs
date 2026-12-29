@@ -2,7 +2,6 @@
 //! only for its table set and two state helpers (see the `extern` block).
 use super::*;
 use crate::testutil::{N, Rng};
-use opencore_sys as _;
 use ref26073_sys::lock;
 
 use ref26073_sys::{
@@ -557,10 +556,10 @@ fn lsp_dev_sum_c(aver: &[i16; 10], lsp: &[i16; 10], cls: &mut [u32; 7]) -> (i16,
     (diff, o != 0)
 }
 
-/// `lsp_dev_sum` (lanes) and `lsp_dev_sum_int` (x87) vs the C's loop (the flag: int vs lanes). Each coefficient: aver mostly positive (all
-/// magnitudes, powers of two ± 1), lsp at distances that cross every `norm_s` boundary, some
-/// full-range (sub saturates); some calls with one live lane (a saturated `shl` term alone).
-/// Every class is counted.
+/// `lsp_dev_sum` (lanes) and `lsp_dev_sum_int` (x87) vs the C's loop (the flag: int vs lanes). Each
+/// coefficient: aver mostly positive (all magnitudes, powers of two ± 1), lsp at distances that
+/// cross every `norm_s` boundary, some full-range (sub saturates); some calls with one live lane (a
+/// saturated `shl` term alone). Every class is counted.
 #[test]
 fn lsp_dev_sum_vs_ref() {
     let mut g = Rng::new(61);

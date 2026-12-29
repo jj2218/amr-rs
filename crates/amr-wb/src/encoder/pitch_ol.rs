@@ -166,7 +166,8 @@ pub(crate) fn med_olag(prev_ol_lag: i16, old_ol_lag: &mut [i16; 5]) -> i16 {
 mod vs_ref {
     use super::*;
     use crate::encoder::filters::vs_ref::signal;
-    use crate::testutil::{Rng, with_ref};
+    use crate::testutil::Rng;
+    use ref26173_sys::with_ref;
 
     use ref26173_sys::{refwb_Med_olag, refwb_Pitch_med_ol, refwb_scale_mem_Hp_wsp};
 

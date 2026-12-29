@@ -8,24 +8,7 @@ use crate::enc_tables::LP_DEC2_H_FIR;
 pub(crate) use crate::simd::{convolve, residu, syn_filt};
 use crate::synthesis::wb_syn_filt;
 
-/// `Scale_sig`: `x = round(x << exp)`, saturating.
-pub(crate) fn scale_sig(x: &mut [i16], exp: i16) {
-    for v in x {
-        *v = round(l_shl(l_deposit_h(*v), exp));
-    }
-}
-
-/// `Preemph`: `x[i] -= mu·x[i-1]` (`mem` = x[-1]).
-pub(crate) fn preemph(x: &mut [i16], mu: i16, mem: &mut i16) {
-    let last = x[x.len() - 1];
-    for i in (1..x.len()).rev() {
-        x[i] = round(l_msu(l_deposit_h(x[i]), x[i - 1], mu));
-    }
-    x[0] = round(l_msu(l_deposit_h(x[0]), *mem, mu));
-    *mem = last;
-}
-
-/// `Preemph2`: as [`preemph`], the output doubled.
+/// `Preemph2`: `x[i] -= mu·x[i-1]` (`mem` = x[-1]), the output doubled.
 pub(crate) fn preemph2(x: &mut [i16], mu: i16, mem: &mut i16) {
     let last = x[x.len() - 1];
     for i in (1..x.len()).rev() {
@@ -223,7 +206,9 @@ pub(crate) fn hp400_12k8(signal: &mut [i16], mem: &mut [i16; 6]) {
 #[allow(unsafe_code)]
 pub(crate) mod vs_ref {
     use super::*;
-    use crate::testutil::{Rng, with_ref};
+    use crate::excitation::{preemph_amrwb_dec, scale_signal};
+    use crate::testutil::Rng;
+    use ref26173_sys::with_ref;
 
     use ref26173_sys::{
         refwb_Convolve, refwb_Deemph2, refwb_HP400_12k8, refwb_LP_Decim2, refwb_Preemph,
@@ -264,7 +249,7 @@ pub(crate) mod vs_ref {
     fn small_filters_match_reference() {
         let mut r = Rng::new(21);
         for seq in 0..400u64 {
-            let (mut m1, mut c1, mut m2, mut c2, mut m3, mut c3) = (0i16, 0i16, 0, 0, 0, 0);
+            let (mut m2, mut c2, mut m3, mut c3) = (0i16, 0i16, 0, 0);
             let (mut md, mut cd) = ([0i16; 3], [0i16; 3]);
             let (mut mh, mut ch) = ([0i16; 6], [0i16; 6]);
             for call in 0..20 {
@@ -276,13 +261,14 @@ pub(crate) mod vs_ref {
                     // SAFETY: every buffer holds lg (<= 256) samples, memories their sizes.
                     unsafe {
                         let (mut a, mut b) = (x.clone(), x.clone());
-                        scale_sig(&mut a[..lg], exp);
+                        scale_signal(&mut a[..lg], exp);
                         refwb_Scale_sig(b.as_mut_ptr(), lg as i16, exp);
                         assert_eq!(a, b, "Scale_sig {seq} {call}");
                         let (mut a, mut b) = (x.clone(), x.clone());
-                        preemph(&mut a[..lg], mu, &mut m1);
-                        refwb_Preemph(b.as_mut_ptr(), mu, lg as i16, &mut c1);
-                        assert_eq!((a, m1), (b, c1), "Preemph");
+                        // `Preemph` with no memory, as the encoder runs it
+                        preemph_amrwb_dec(&mut a[..lg], mu);
+                        refwb_Preemph(b.as_mut_ptr(), mu, lg as i16, &mut 0);
+                        assert_eq!(a, b, "Preemph");
                         let (mut a, mut b) = (x.clone(), x.clone());
                         preemph2(&mut a[..lg], mu, &mut m2);
                         refwb_Preemph2(b.as_mut_ptr(), mu, lg as i16, &mut c2);

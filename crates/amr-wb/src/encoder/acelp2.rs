@@ -286,7 +286,8 @@ fn search_2t(
 pub(crate) mod vs_ref {
     use super::*;
     use crate::encoder::filters::vs_ref::signal;
-    use crate::testutil::{Rng, with_ref};
+    use crate::testutil::Rng;
+    use ref26173_sys::with_ref;
 
     use ref26173_sys::{refwb_ACELP_2t64_fx, refwb_cor_h_x};
 

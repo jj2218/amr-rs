@@ -38,7 +38,7 @@ pub(crate) fn convolve_portable(x: &[i16], h: &[i16], y: &mut [i16]) {
         let ov = &mut false;
         for n in 0..L {
             let s = (0..=n).fold(0, |s, i| l_mac(s, x[i], h[n - i], ov));
-            y[n] = (l_shl(s, 3, ov) >> 16) as i16;
+            y[n] = (l_shl(s, 3) >> 16) as i16;
         }
         return;
     }
@@ -95,7 +95,6 @@ pub(super) fn norm_corr(
     t_min: usize,
     t_max: usize,
     corr_norm: &mut [i16],
-    ov: &mut Flag,
 ) {
     const L: usize = L_SUBFR;
     let mut k = exc_off - t_min;
@@ -133,7 +132,7 @@ pub(super) fn norm_corr(
     };
     if n <= 40 && crate::simd::norm_lags(&lags, &s_excf, &exc[k + 1 - n..k], &mut sums[..n]) {
         for (c, &[s, s2]) in corr_norm[..n].iter_mut().zip(&sums[..n]) {
-            *c = norm_of(s << 1, s2 << 1, ov);
+            *c = norm_of(s << 1, s2 << 1);
         }
         return;
     }
@@ -156,7 +155,7 @@ pub(super) fn norm_corr(
                 .fold(0, |a, (&x, &e)| l_mac(a, x, e, &mut o));
             (s, s2)
         };
-        corr_norm[i - t_min] = norm_of(s, s2, ov);
+        corr_norm[i - t_min] = norm_of(s, s2);
         if i != t_max {
             k -= 1;
             next_excf(&mut s_excf, h, hm, exc[k], h_fac, scaling);
@@ -166,14 +165,14 @@ pub(super) fn norm_corr(
 
 /// One lag's normalised correlation from <x, v> and <v, v> (both doubled, as the C's L_mac).
 #[inline(always)]
-fn norm_of(s: i32, s2: i32, ov: &mut Flag) -> i16 {
-    let s2 = inv_sqrt(s2, ov);
+fn norm_of(s: i32, s2: i32) -> i16 {
+    let s2 = inv_sqrt(s2);
     let norm_h = (s2 >> 16) as i16;
     let norm_l = ((s2 >> 1) - ((norm_h as i32) << 15)) as i16;
     let corr_h = (s >> 16) as i16;
     let corr_l = ((s >> 1) - ((corr_h as i32) << 15)) as i16;
     // extract_h(L_shl(s, 16)): saturates (opencore truncates).
-    mpy_32(corr_h, corr_l, norm_h, norm_l, ov).clamp(i16::MIN as i32, i16::MAX as i32) as i16
+    mpy_32(corr_h, corr_l, norm_h, norm_l).clamp(i16::MIN as i32, i16::MAX as i32) as i16
 }
 
 /// `norm_corr`'s per-call inputs for `simd::norm_lags`: the target, the impulse response, its
@@ -199,7 +198,7 @@ const _: () = {
 /// fast update of v_i by exc_rev[len - 1 - i] (the samples run backwards). False, `out`
 /// partly written, as soon as a lag leaves the fast paths (max |v| > NORM_V_MAX, <x,x><v,v>
 /// >= 2^60, |temp| max|h| >= 2^(h_fac + 15)).
-#[cfg_attr(all(target_arch = "x86_64", not(amr_nb_arrays)), allow(dead_code))]
+#[cfg_attr(all(target_arch = "x86_64", not(no_intrinsics)), allow(dead_code))]
 pub(crate) fn norm_lags_portable(
     p: &NormLags,
     v: &[i16; L_SUBFR],
@@ -395,7 +394,6 @@ pub(crate) fn pitch_fr(
     xn: &[i16],
     h: &[i16],
     i_subfr: i16,
-    ov: &mut Flag,
 ) -> (i16, i16, bool, i16) {
     let p = &MODE_DEP_PARM[mode as usize];
     let mut frac = p.first_frac;
@@ -434,7 +432,6 @@ pub(crate) fn pitch_fr(
         t_min as usize,
         t_max as usize,
         &mut corr,
-        ov,
     );
     let c = |i: i16| corr[(i - t_min) as usize];
     let mut max = c(t0_min);
@@ -582,11 +579,11 @@ pub(crate) fn g_pitch(
     let (yy, mut exp_yy);
     if !*ov {
         exp_yy = norm_l(s);
-        yy = round(l_shl(s, exp_yy, ov), ov);
+        yy = round(l_shl(s, exp_yy), ov);
     } else {
         s = mac(y1, 2, y1, 2, ov);
         exp_yy = norm_l(s);
-        yy = round(l_shl(s, exp_yy, ov), ov);
+        yy = round(l_shl(s, exp_yy), ov);
         exp_yy -= 4;
     }
     *ov = false;
@@ -594,12 +591,12 @@ pub(crate) fn g_pitch(
     let (mut xy, exp_xy);
     if !*ov {
         let e = norm_l(s);
-        xy = round(l_shl(s, e, ov), ov);
+        xy = round(l_shl(s, e), ov);
         exp_xy = e;
     } else {
         s = mac(xn, 0, y1, 2, ov);
         let e = norm_l(s);
-        xy = round(l_shl(s, e, ov), ov);
+        xy = round(l_shl(s, e), ov);
         exp_xy = e - 2;
     }
     g_coeff[0] = yy;
@@ -673,11 +670,11 @@ pub(crate) struct TonStabState {
 pub(crate) fn check_lsp(st: &mut TonStabState, lsp: &[i16; M]) -> bool {
     let mut dist_min1 = MAX_16;
     for i in 3..M - 2 {
-        dist_min1 = dist_min1.min(lsp[i].wrapping_sub(lsp[i + 1]));
+        dist_min1 = dist_min1.min(lsp[i].saturating_sub(lsp[i + 1]));
     }
     let mut dist_min2 = MAX_16;
     for i in 1..3 {
-        dist_min2 = dist_min2.min(lsp[i].wrapping_sub(lsp[i + 1]));
+        dist_min2 = dist_min2.min(lsp[i].saturating_sub(lsp[i + 1]));
     }
     let dist_th = if lsp[1] > 32000 {
         600
@@ -746,10 +743,10 @@ pub(crate) fn cl_ltp(
     ov: &mut Flag,
 ) -> ClLtpOut {
     let (t0, t0_frac, resu3, index) =
-        pitch_fr(pitch_st, mode, t_op, exc, exc_off, xn, h1, frame_offset, ov);
+        pitch_fr(pitch_st, mode, t_op, exc, exc_off, xn, h1, frame_offset);
     ana[*ana_pos] = index;
     *ana_pos += 1;
-    pred_lt_3or6(exc, exc_off, t0, t0_frac, L_SUBFR as i16, resu3 as i16, ov);
+    pred_lt_3or6(exc, exc_off, t0, t0_frac, L_SUBFR as i16, resu3 as i16);
     convolve(&exc[exc_off..], h1, yl);
     let mut gain_pit = g_pitch(mode, xn, yl, g_coeff, L_SUBFR, ov);
     let mut gpc_flag = false;
@@ -831,7 +828,7 @@ mod tests {
     }
 
     /// `dots` and `next_excf` vs the C's loops as written, on full-scale inputs (i32 sums and
-    /// i16 adds wrap) and small ones. `pitch_fr_matches_c` checks the whole search vs the C.
+    /// i16 adds wrap) and small ones. `pitch_fr_vs_ref` checks the whole search vs the C.
     #[test]
     fn norm_corr_steps_are_the_c_loops() {
         let mut g = Rng::new(7);
@@ -859,7 +856,7 @@ mod tests {
             let o = &mut false;
             let mut want = v;
             for j in (1..L_SUBFR).rev() {
-                let s = (l_shl(l_mult(temp, h[j], o), 15 - h_fac as i16, o) >> 16) as i16;
+                let s = (l_shl(l_mult(temp, h[j], o), 15 - h_fac as i16) >> 16) as i16;
                 want[j] = add(s, want[j - 1], o);
             }
             want[0] = temp >> scaling;

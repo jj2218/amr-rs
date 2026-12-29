@@ -2,14 +2,13 @@
 //! `math_op.c`), as the encoder's C reads them: aliases of `crate::basic_op` (spec semantics,
 //! no overflow flag) plus the few the decoder never needed.
 
-#[allow(unused_imports)] // the full set, as the C has it
 pub(crate) use crate::basic_op::{
     add_int16 as add, add_int32 as l_add, amr_wb_round as round, div_16by16 as div_s, extract_h,
     int32_to_dpf as l_extract, l_deposit_h, mac_16by16_to_int32 as l_mac, mpy_dpf_32 as mpy_32,
-    msu_16by16_from_int32 as l_msu, mul_16by16_to_int32 as l_mult, mult_int16 as mult,
-    mult_int16_r as mult_r, negate_int16 as negate, norm_s, normalize_amr_wb as norm_l,
-    one_ov_sqrt_norm as isqrt_n, power_of_2 as pow2, shl_int16 as shl, shl_int32 as l_shl,
-    shr_int32 as l_shr, sub_int16 as sub, sub_int32 as l_sub,
+    mpy_dpf_32_16 as mpy_32_16, msu_16by16_from_int32 as l_msu, mul_16by16_to_int32 as l_mult,
+    mult_int16 as mult, mult_int16_r as mult_r, negate_int16 as negate, norm_s,
+    normalize_amr_wb as norm_l, one_ov_sqrt_norm as isqrt_n, power_of_2 as pow2, shl_int16 as shl,
+    shl_int32 as l_shl, shr_int32 as l_shr, sub_int16 as sub, sub_int32 as l_sub,
 };
 
 /// `shr`: arithmetic shift right (saturating left shift for negative counts).
@@ -51,12 +50,6 @@ pub(crate) fn extract_l(a: i32) -> i16 {
     a as i16
 }
 
-/// `Mpy_32_16(hi, lo, n)`: double precision times 16 bits.
-#[inline(always)]
-pub(crate) fn mpy_32_16(hi: i16, lo: i16, n: i16) -> i32 {
-    l_mac(l_mult(hi, n), mult(lo, n), 1)
-}
-
 /// `L_Comp(hi, lo)`: `hi·2^16 + lo·2`.
 #[inline(always)]
 pub(crate) fn l_comp(hi: i16, lo: i16) -> i32 {
@@ -78,43 +71,4 @@ pub(crate) fn log2(l_x: i32) -> (i16, i16) {
     let (mut e, mut f) = (0, 0);
     crate::basic_op::amrwb_log_2(l_x, &mut e, &mut f);
     (e, f)
-}
-
-#[cfg(all(test, oracle))]
-#[allow(unsafe_code)]
-mod vs_ref {
-    use super::*;
-    use crate::testutil::{Rng, with_ref};
-
-    use ref26173_sys::{refwb_Div_32, refwb_Log2, refwb_Mpy_32_16, refwb_div_s, refwb_shr};
-
-    #[test]
-    fn operators_match_reference() {
-        let mut r = Rng::new(3);
-        with_ref(|| {
-            for _ in 0..200_000 {
-                let (a, b, x) = (r.i16(), r.i16(), r.i32());
-                let n = r.shift();
-                // SAFETY: plain value functions.
-                unsafe {
-                    assert_eq!(shr(a, n), refwb_shr(a, n), "shr {a} {n}");
-                    let (hi, lo) = l_extract(x);
-                    assert_eq!(mpy_32_16(hi, lo, a), refwb_Mpy_32_16(hi, lo, a));
-                    if x > 0 {
-                        let (mut e, mut f) = (0, 0);
-                        refwb_Log2(x, &mut e, &mut f);
-                        assert_eq!(log2(x), (e, f), "Log2 {x}");
-                        // Div_32: numerator below a normalised denominator
-                        let d = x | 0x4000_0000;
-                        let (dh, dl) = l_extract(d);
-                        let num = (r.u64() % d as u64) as i32;
-                        assert_eq!(div_32(num, dh, dl), refwb_Div_32(num, dh, dl), "Div_32");
-                    }
-                    let (p, q) = (abs_s(a), abs_s(b).max(1));
-                    let (p, q) = (p.min(q), p.max(q));
-                    assert_eq!(div_s(p, q), refwb_div_s(p, q), "div_s {p} {q}");
-                }
-            }
-        });
-    }
 }

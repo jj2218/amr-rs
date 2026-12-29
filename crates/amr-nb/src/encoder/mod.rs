@@ -23,9 +23,9 @@ mod vad2;
 pub(crate) mod vs_ref;
 
 use crate::basic_op::{Flag, add, extract_h, l_mult, l_shl, round, sub};
-use crate::cnst::{CodecMode, L_FRAME, L_INTERPOL, L_SUBFR, M, MP1, Mode, PIT_MAX};
-use crate::decoder::MAX_SERIAL_SIZE;
-use crate::dtx::RxFrameType;
+use crate::cnst::{
+    CodecMode, L_FRAME, L_INTERPOL, L_SUBFR, M, MAX_SERIAL_SIZE, MP1, Mode, PIT_MAX, RxFrameType,
+};
 use crate::excitation::pred_lt_3or6;
 use crate::post::filt::{residu, syn_filt, weight_ai};
 use crate::rfc4867::Frame;
@@ -295,8 +295,8 @@ fn subframe_post_proc(
     );
     for (j, i) in (L_SUBFR - M..L_SUBFR).enumerate() {
         mem_err[j] = sub(speech[i_subfr + i], synth[i_subfr + i], ov);
-        let temp = extract_h(l_shl(l_mult(y1[i], gain_pit, ov), 1, ov));
-        let k = extract_h(l_shl(l_mult(y2[i], gain_code, ov), k_shift, ov));
+        let temp = extract_h(l_shl(l_mult(y1[i], gain_pit, ov), 1));
+        let k = extract_h(l_shl(l_mult(y2[i], gain_code, ov), k_shift));
         mem_w0[j] = sub(xn[i], add(temp, k, ov), ov);
     }
 }
@@ -637,7 +637,6 @@ impl CodAmr {
                     t0_frac_sf0,
                     L_SUBFR as i16,
                     1,
-                    ov,
                 );
                 convolve(&self.old_exc[EXC + i_subfr_sf0..], &h1_sf0, &mut y1);
                 aq_off -= MP1;
@@ -682,7 +681,6 @@ impl CodAmr {
                     cl.t0_frac,
                     L_SUBFR as i16,
                     1,
-                    ov,
                 );
                 convolve(&self.old_exc[EXC + i_subfr..], &self.h1, &mut y1);
                 let speech = &self.old_speech[SPEECH..];
@@ -735,7 +733,7 @@ fn prm2bits(mode: CodecMode, prm: &[i16; MAX_PRM_SIZE], bits: &mut [i16; MAX_SER
 
 /// Discontinuous transmission (TS 26.093) and the voice activity detector (TS 26.094) it uses.
 /// The 3GPP reference selects the VAD at compile time; here it is per encoder.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Dtx {
     /// Every frame is a speech frame.
     #[default]
@@ -777,6 +775,7 @@ pub struct Encoder {
 impl Encoder {
     /// A new encoder; `dtx` selects discontinuous transmission (comfort noise) and its voice
     /// activity detector.
+    #[must_use]
     pub fn new(dtx: Dtx) -> Self {
         Self {
             pre: PreProcessState::default(),
