@@ -3,8 +3,9 @@
 //! the decoder is in DTX (after a SID frame), keeping out CR 26.173-0027..29's rule, the one
 //! deliberate difference from the reference (it only applies to NO_DATA during speech).
 
+use super::testutil::Synth;
 use super::{Frame, cases};
-use amr_wb::{MAX_SERIAL_SIZE, Mode, RxFrameType, SID_BITS};
+use amr_wb::{Dtx, Encoder, L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType, SID_BITS};
 
 /// The crate's test generator (`src/testutil.rs`).
 pub use super::testutil::Rng;
@@ -106,11 +107,7 @@ pub fn stream(rng: &mut Rng, pool: &[Vec<Frame>; 9], n: usize, mix: Mix) -> Vec<
                 SpeechGood
             };
         }
-        in_dtx = match frame_type {
-            SidFirst | SidUpdate | SidBad => true,
-            NoData | SpeechBad | SpeechLost => in_dtx,
-            SpeechGood | SpeechProbablyDegraded => false,
-        };
+        in_dtx = dtx_after(frame_type, in_dtx);
         let nbits = match frame_type {
             SidFirst | SidUpdate | SidBad => SID_BITS,
             NoData => 0,
@@ -141,4 +138,46 @@ pub fn stream(rng: &mut Rng, pool: &[Vec<Frame>; 9], n: usize, mix: Mix) -> Vec<
         });
     }
     out
+}
+
+/// Whether the decoder is in DTX after a frame.
+fn dtx_after(frame_type: RxFrameType, in_dtx: bool) -> bool {
+    use RxFrameType::*;
+    match frame_type {
+        SidFirst | SidUpdate | SidBad => true,
+        NoData | SpeechBad | SpeechLost => in_dtx,
+        SpeechGood | SpeechProbablyDegraded => false,
+    }
+}
+
+/// `n` frames of synthetic signals (`Synth`, each held for up to `n / 4` frames) as the encoder
+/// sends them: loud, steady and periodic parameters that hold for many frames. One frame in 50
+/// is lost, and after a lost SID_FIRST the NO_DATA frames too (NO_DATA only in DTX, see above).
+pub fn encoded(rng: &mut Rng, n: usize) -> Vec<Frame> {
+    let mut enc = Encoder::new([Dtx::Off, Dtx::On][rng.below(2) as usize]);
+    let mode = Mode::from_index(rng.below(9) as usize).unwrap();
+    let (mut class, mut left, mut in_dtx) = (Synth::Dc(0), 0, false);
+    (0..n)
+        .map(|k| {
+            if left == 0 {
+                left = 1 + rng.below(n as u64 / 4);
+                class = Synth::pick(rng, 64);
+            }
+            left -= 1;
+            let pcm = std::array::from_fn(|i| class.at(rng, k * L_FRAME + i));
+            let f = enc.encode(mode, &pcm);
+            let frame_type = match f.frame_type {
+                _ if rng.chance(2) => RxFrameType::SpeechLost,
+                RxFrameType::NoData if !in_dtx => RxFrameType::SpeechLost,
+                t => t,
+            };
+            in_dtx = dtx_after(frame_type, in_dtx);
+            Frame {
+                frame_type,
+                mode,
+                bits: f.bits,
+                prms: to_prms(&f.bits),
+            }
+        })
+        .collect()
 }

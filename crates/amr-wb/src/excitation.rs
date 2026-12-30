@@ -687,22 +687,22 @@ pub(crate) fn agc2_amr_wb(sig_in: &[i16], sig_out: &mut [i16]) {
 pub(crate) fn median5(x: &[i16], c: usize) -> i16 {
     let (mut x1, mut x2, mut x3, mut x4, mut x5) = (x[c - 2], x[c - 1], x[c], x[c + 1], x[c + 2]);
     if x2 < x1 {
-        std::mem::swap(&mut x1, &mut x2);
+        core::mem::swap(&mut x1, &mut x2);
     }
     if x3 < x1 {
-        std::mem::swap(&mut x1, &mut x3);
+        core::mem::swap(&mut x1, &mut x3);
     }
     if x4 < x1 {
-        std::mem::swap(&mut x1, &mut x4);
+        core::mem::swap(&mut x1, &mut x4);
     }
     if x5 < x1 {
         x5 = x1;
     }
     if x3 < x2 {
-        std::mem::swap(&mut x2, &mut x3);
+        core::mem::swap(&mut x2, &mut x3);
     }
     if x4 < x2 {
-        std::mem::swap(&mut x2, &mut x4);
+        core::mem::swap(&mut x2, &mut x4);
     }
     if x5 < x2 {
         x5 = x2;

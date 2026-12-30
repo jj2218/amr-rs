@@ -39,8 +39,9 @@ pub(crate) fn autocorr(
     r_l: &mut [i16],
     wind: &[i16; L_WINDOW],
 ) -> i16 {
-    let mut y: [i16; L_WINDOW] =
-        std::array::from_fn(|i| ((x[i] as i32 * wind[i] as i32).wrapping_add(0x4000) >> 15) as i16);
+    let mut y: [i16; L_WINDOW] = core::array::from_fn(|i| {
+        ((x[i] as i32 * wind[i] as i32).wrapping_add(0x4000) >> 15) as i16
+    });
     // TS 26.073 sums 2*t^2 with `L_mac` (saturating) and divides y by 4 while the sum is
     // MAX_32. The terms are >= 0 (-32768^2 saturates alone), so that is: the exact sum >= 2^31
     // (even sums never equal MAX_32), one vectorisable sum per round. (opencore re-sums with
@@ -398,7 +399,7 @@ pub(crate) static MR515_3_SOA: Soa<4, 128> = soa(&MR515_3_LSF, 4);
 /// `simd::vq_subvec_sse2`, i16 lanes: SSE2 has no `pmulld`.)
 #[inline(always)]
 #[cfg_attr(
-    all(target_arch = "x86_64", portable, not(no_intrinsics)),
+    all(target_arch = "x86_64", target_feature = "sse2", portable, not(no_intrinsics)),
     allow(dead_code) // that build runs `simd::vq_subvec_sse2` only
 )]
 pub(crate) fn vq_subvec_portable<const D: usize, const VQ_W: usize>(
@@ -408,8 +409,8 @@ pub(crate) fn vq_subvec_portable<const D: usize, const VQ_W: usize>(
 ) -> i16 {
     let n = cols[0].len();
     assert!(n.is_multiple_of(VQ_W) && cols.iter().all(|c| c.len() == n));
-    let r: [i16; D] = std::array::from_fn(|k| lsf_r1[k]);
-    let w: [i32; D] = std::array::from_fn(|k| wf1[k] as i32);
+    let r: [i16; D] = core::array::from_fn(|k| lsf_r1[k]);
+    let w: [i32; D] = core::array::from_fn(|k| wf1[k] as i32);
     let mut best = [MAX_32; VQ_W];
     let mut bidx = [0i32; VQ_W];
     for b in (0..n).step_by(VQ_W) {
@@ -628,7 +629,7 @@ pub(crate) fn vq_pair_portable<const SIGNED: bool, const VQ_W: usize>(
     assert!(n.is_multiple_of(VQ_W) && cols.iter().all(|c| c.len() == n));
     let r = [lsf_r1[0], lsf_r1[1], lsf_r2[0], lsf_r2[1]];
     let w = [wf1[0], wf1[1], wf2[0], wf2[1]].map(|v| v as i32);
-    let aux: [i32; 4] = std::array::from_fn(|k| r[k] as i32 * w[k]);
+    let aux: [i32; 4] = core::array::from_fn(|k| r[k] as i32 * w[k]);
     let mut best = [MAX_32; VQ_W];
     let mut bidx = [0i32; VQ_W];
     let mut all = [0i32; VQ_W];

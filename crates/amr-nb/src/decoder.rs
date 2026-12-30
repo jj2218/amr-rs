@@ -758,8 +758,8 @@ pub struct Decoder {
 }
 
 /// `Decoder { .. }`: the state is the codec's internal memory.
-impl std::fmt::Debug for Decoder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for Decoder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Decoder").finish_non_exhaustive()
     }
 }

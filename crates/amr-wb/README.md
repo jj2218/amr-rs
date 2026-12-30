@@ -72,6 +72,10 @@ files without the multi-channel header. Frame types 10–13 (reserved) are repor
 Integer arithmetic only: the same output on every target (tested: x86-64, aarch64). Needs Rust
 1.88 or later.
 
+`no_std` (with `alloc`) without the default feature `std`: `default-features = false`, the output
+the same. `std` only adds the run-time AVX2 detection on x86-64; without it, AVX2 is used where
+the build enables it (`-C target-feature=+avx2`).
+
 ## License
 Apache-2.0 ([LICENSE](https://github.com/jj2218/amr-rs/blob/main/crates/amr-wb/LICENSE)).
 The decoder is derived from opencore-amr 0.1.6, the encoder from vo-amrwbenc 0.1.3 (both

@@ -60,3 +60,17 @@ path = "fuzz_targets/wb_encode_vs_ref.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "nb_api"
+path = "fuzz_targets/nb_api.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wb_api"
+path = "fuzz_targets/wb_api.rs"
+test = false
+doc = false
+bench = false

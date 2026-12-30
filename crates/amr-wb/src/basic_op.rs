@@ -280,7 +280,7 @@ pub(crate) fn power_of_2(exponant: i16, fraction: i16) -> i32 {
 /// Normalised `Σ x·y` (+1, saturating), as (mantissa, exponent). `lg` a multiple of 8.
 pub(crate) fn dot_product12(x: &[i16], y: &[i16], exp: &mut i16) -> i32 {
     debug_assert!(x.len() == y.len() && x.len().is_multiple_of(8));
-    let sum = if std::ptr::eq(x, y) {
+    let sum = if core::ptr::eq(x, y) {
         // an energy: the terms are >= 0 (L_mult saturates only up), so the chain is
         // min(1 + Σ 2·a², MAX_32), a plain sum
         let e: u64 = x.iter().map(|&a| (a as i32 * a as i32) as u64).sum();

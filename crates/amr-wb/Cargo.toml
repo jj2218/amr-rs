@@ -1,9 +1,9 @@
 [package]
 name = "amr-wb"
-version = "0.4.4"
+version = "0.4.5"
 description = "Pure-Rust, bit-exact AMR-WB (3GPP TS 26.173, ITU-T G.722.2) speech codec: encoder, decoder, DTX, RFC 4867 packing"
 keywords = ["amr", "amr-wb", "speech", "codec", "3gpp"]
-categories = ["multimedia::audio", "multimedia::encoding", "encoding"]
+categories = ["multimedia::audio", "multimedia::encoding", "encoding", "no-std"]
 readme = "README.md"
 # the oracle tests (C dev-dependencies, 3GPP vectors) stay home; robust.rs and reset.rs ship
 exclude = ["tests/conformance.rs", "tests/enc_conformance.rs", "tests/vs_ref.rs", "tests/enc_vs_ref.rs", "tests/common/", "benches/"]
@@ -11,6 +11,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+
+[features]
+default = ["std"]
+# Run-time AVX2 detection on x86-64. Without it the crate is `no_std` (it needs `alloc`), its output
+# the same; AVX2 is then used only where the build enables it (`-C target-feature=+avx2`).
+std = []
 
 [lints]
 workspace = true

@@ -53,7 +53,7 @@ mod imp {
     use std::time::Instant;
 
     static NS: [AtomicU64; super::N] = [const { AtomicU64::new(0) }; super::N];
-    thread_local! { static LAST: Cell<Option<Instant>> = const { Cell::new(None) }; }
+    std::thread_local! { static LAST: Cell<Option<Instant>> = const { Cell::new(None) }; }
 
     pub(crate) fn start() {
         LAST.set(Some(Instant::now()));

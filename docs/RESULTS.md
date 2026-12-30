@@ -62,10 +62,14 @@ flag is one sticky global, compared only where the port tracks the same thing):
   `ec_gain_*`, `Cb_gain_average`, `Ex_ctrl`, `Bgn_scd`, `ph_disp`, `Pred_lt_3or6`, `Syn_filt`,
   `Residu`, `Weight_Ai`, `preemphasis`, `agc`, `agc2`, `Post_Filter`, `Post_Process`, the DTX
   decoder (`rx_dtx_handler`, `dtx_dec_activity_update`, comfort-noise builders, `A_Refl`).
-- **Whole encoder**: 80 synthetic signals × 500 frames (tones, noise, silence, clipping; mode
-  switches; 40 with VAD1 DTX) vs `Speech_Encode_Frame` + `sid_sync`, bit-exact.
-- **Whole decoder**: 20 × 2,000 random frames (every RX type incl. bad, degraded, SID bad and
-  NO_DATA; random modes and bits) vs `Speech_Decode_Frame`, bit-exact.
+- **Whole encoder** vs `Speech_Encode_Frame` + `sid_sync`, bit-exact, DTX off, VAD1 and VAD2:
+  120 streams × 500 frames (tones, noise, silence, clipping; mode switches), and since
+  2026-12-29 the signals the vectors miss (`testutil.rs`'s `Synth`: pulse trains, squares, saws,
+  tone sets, harmonics with a gap, random signs), held 10–60 frames or from a fresh encoder.
+- **Whole decoder** vs `Speech_Decode_Frame`, bit-exact: 20 × 2,000 random frames (every RX type
+  incl. bad, degraded, SID bad and NO_DATA; random modes and bits), and (`tests/vs_ref.rs`)
+  stress streams of the vectors' frames (losses, bit errors, spliced and random parameters, SID
+  mixes) and of encoded synthetic signals.
 
 opencore stays the oracle only where the reference has nothing to say: inputs outside a
 contract (`div_s`, and `Cb_gain_average` with a non-positive average LSP, where the reference
@@ -139,7 +143,13 @@ continued. The codec targets diff against the TS 26.073 reference since 2026-11-
 |---|---|---:|---:|---|
 | `nb_rfc4867` | `.amr`, RTP octet-aligned and bandwidth-efficient readers on arbitrary bytes: no panics, sane error order, accepted frames round-trip through both packings, canonical form never longer | 2,023,256 | 524 | none |
 | `nb_decode_vs_ref` | Rust decoder vs the TS 26.073 reference `Speech_Decode_Frame` (`ref26073-sys`), PCM equal frame by frame: every RX frame type (bad, degraded, onset, SID first/update/bad, NO_DATA), any mode and bits; stops at a homing frame (the reference homes in `decoder.c`) | 452,074 (600 s); 30 min: 1; after the fix 1,175,462 (1 h): 0 | 2,162 | defect 12 (DTX mute clamp, inherited from opencore), fixed; both saved crash inputs replay clean |
-| `nb_encode_vs_ref` | Rust encoder (DTX off / VAD1, per-frame mode from the input) vs the reference `Speech_Encode_Frame` + `sid_sync` on arbitrary PCM: TX type and serial bits equal | 550,312; 1,015,759 (1 h) | 5,518 | none |
+| `nb_encode_vs_ref` | Rust encoder (DTX off / VAD1; since 2026-12-29 VAD2, repeated and quiet frames, synthetic signals; mode from the input) vs the reference `Speech_Encode_Frame` + `sid_sync` on arbitrary PCM: TX type and serial bits equal | 550,312; 1,015,759 (1 h) | 5,518 | none |
+
+2026-12-29, after the inputs changed: `nb_decode_vs_ref` also with values other than 0 and 1 for a
+0 bit, 66,845 runs (7 min); `nb_encode_vs_ref` 3,128 (7 min; up to 50 frames each): no findings.
+New, without the C: `nb_api` (the decoder on any `i16` as a bit = the same bits cleaned; the encoder
+on synthetic signals, its frames decoded; the readers on garbage, what they accept decoded): no
+panic in 12,681 runs (7 min).
 
 ## Defects found in the C (opencore-amr; each absent in the Rust port)
 Each: **the defect**: its effect. Found: how. Rust: how the port avoids it.
@@ -317,6 +327,9 @@ As amr-nb's (nightly-2026-11-01, ASan on the Rust side), 2026-11-15; `wb_decode_
 | `wb_decode_vs_ref` | Rust decoder vs the TS 26.173 reference's frame loop (`ref26173-sys`, homing included), PCM equal frame by frame: every RX frame type, mode and bits; NO_DATA only in DTX (the one difference, kept out; without that rule it fails in ~20 s) | 1,381,903 (1 h) | 2,792 | none |
 | `wb_rfc4867` | `.awb`, RTP octet-aligned and bandwidth-efficient readers on arbitrary bytes: no panics, accepted frames round-trip through both packings, canonical form never longer | 589,309 (120 s) | 494 | none |
 
+2026-12-29: `wb_decode_vs_ref` also with values other than 1 for a 1 bit, `wb_encode_vs_ref` also
+on synthetic signals, and the new `wb_api` (as `nb_api`, no C):
+17,288 runs (7 min), 1,628 (8 min; ~100 frames a second under load) and 7,573 (7 min), no findings.
 The fuzzer did not reach defect 11 (an extreme state: a history of maximal ISFs, then
 dithered comfort noise); a bound per table lookup over the generated tables did.
 
@@ -375,13 +388,15 @@ macros and plain sums wrap where the specification saturates). The Rust encoder 
   square waves, silence and near-silence, encoder homing frames, speech with random bursts;
   mode switching, DTX on and off. All bit-exact. Classes are held for runs of frames: with a new
   class every frame, the CR 0036 branch (a peaky impulse response from a resonant LPC filter)
-  was never reached (its mutant survived; held tones reach it).
+  was never reached (its mutant survived; held tones reach it). Since 2026-12-29 half of the
+  classes are amr-nb's `Synth` signals (pulse trains, squares, tone sets, ...), also 100 of them
+  from a fresh encoder each, and the decoder runs on their encoded frames.
 - **Modules**, each against its `refwb_*` function: the operators (`Div_32`, `Log2`, `shr`,
   `div_s`, `Mpy_32_16`), `Decim_12k8`, `Scale_sig`, `Preemph`/`Preemph2`, `Deemph2`, `Residu`,
   `Syn_filt` (orders 16/20, in place, both updates), `Convolve`, `Updt_tar`, `LP_Decim2`,
   `HP400_12k8`, `Autocorr`→`Lag_window`→`Levinson`→`Az_isp`→`Isp_isf` on signal classes and on
   arbitrary autocorrelations and A(z) (Levinson's unstable-filter and Az_isp's too-few-roots
-  fallbacks), `Qpisf_2s_46b`/`36b` and `Qisf_ns`, `Pitch_med_ol`/`Hp_wsp`/`Med_olag`, `wb_vad`
+  fallbacks) and on steady tone sets (coefficients clamped at 8.0), `Qpisf_2s_46b`/`36b` and `Qisf_ns`, `Pitch_med_ol`/`Hp_wsp`/`Med_olag`, `wb_vad`
   (the whole `VadVars` after every frame) and `ilog2` on every input, the encoder DTX
   (`dtx_enc`, `dtx_buffer`, `tx_dtx_handler`, the whole state), `Pitch_fr4`, `G_pitch`,
   `Gp_clip` (CR 0032), `cor_h_x`, `ACELP_2t64_fx`, `ACELP_4t64_fx` (every bit allocation,

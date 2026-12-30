@@ -7,10 +7,11 @@ mod common;
 
 use amr_wb::{Dtx, Encoder, L_FRAME, Mode};
 use common::stress::Rng;
+use common::testutil::{Synth, env};
 use common::{COD_WORDS, cod_words, encoder_cases};
 
 /// An input class with its parameters, held for a run of frames.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Class {
     /// Real speech times a gain (saturating).
     Speech(i32),
@@ -26,9 +27,15 @@ enum Class {
     Homing,
     /// Speech with bursts of random samples.
     Bursts,
+    /// A synthetic signal plus noise of amplitude up to `.1`.
+    Synth(Synth, u64),
 }
 
 fn pick(r: &mut Rng) -> Class {
+    if r.chance(50) {
+        let noise = if r.chance(33) { 1 << r.below(12) } else { 0 };
+        return Class::Synth(Synth::pick(r, 64), noise);
+    }
     match r.below(7) {
         0 => Class::Speech([1, 2, 4, 16][r.below(4) as usize]),
         1 => Class::Noise(r.below(16) as u32),
@@ -49,13 +56,13 @@ fn pick(r: &mut Rng) -> Class {
 }
 
 /// One frame of `class` at time `t` (samples; advanced).
-fn frame(r: &mut Rng, class: Class, speech: &[i16], t: &mut usize) -> [i16; L_FRAME] {
+fn frame(r: &mut Rng, class: &Class, speech: &[i16], t: &mut usize) -> [i16; L_FRAME] {
     let mut f = [0i16; L_FRAME];
     let start = *t;
     *t += L_FRAME;
     for (i, v) in f.iter_mut().enumerate() {
         let n = start + i;
-        *v = match class {
+        *v = match *class {
             Class::Speech(g) => (speech[n % speech.len()] as i32 * g).clamp(-32768, 32767) as i16,
             Class::Noise(k) => ((r.u64() as i16) as i32 >> (15 - k)) as i16,
             Class::Tone(fr, a, sweep) => {
@@ -78,6 +85,10 @@ fn frame(r: &mut Rng, class: Class, speech: &[i16], t: &mut usize) -> [i16; L_FR
                     speech[n % speech.len()]
                 }
             }
+            Class::Synth(ref s, noise) => {
+                let v = s.at(r, n) as i32 + r.below(2 * noise + 1) as i32 - noise as i32;
+                v.clamp(-32768, 32767) as i16
+            }
         };
     }
     f
@@ -92,15 +103,17 @@ fn stream(seed: u64, frames: usize, dtx: bool, speech: &[i16]) -> Option<String>
     let mut t = 0;
     let mut class = pick(&mut r);
     let mut mode = r.below(9) as u8;
+    let switching = [0, 10][r.below(2) as usize]; // percent of the frames
     let mut want = [0i16; COD_WORDS];
     for n in 0..frames {
-        if r.chance(8) {
+        if r.below(frames as u64) < 12 {
             class = pick(&mut r);
-        }
-        if r.chance(10) {
             mode = r.below(9) as u8;
         }
-        let f = frame(&mut r, class, speech, &mut t);
+        if r.chance(switching) {
+            mode = r.below(9) as u8;
+        }
+        let f = frame(&mut r, &class, speech, &mut t);
         let w = c.encode(mode as i16, &f, &mut want);
         let got = cod_words(&rust.encode(Mode::from_index(mode as usize).unwrap(), &f));
         if got[..] != want[..w] {
@@ -120,16 +133,48 @@ fn stress_streams_match_reference() {
         .flat_map(|c| c.input)
         .collect();
     assert!(!speech.is_empty());
-    const N: u64 = 64;
+    let (first, n) = (env("WB_STRESS_SEED", 0), env("WB_STRESS_STREAMS", 64));
+    let frames = env("WB_STRESS_FRAMES", 300) as usize;
     let mut failing = Vec::new();
-    for seed in 0..N {
-        if let Some(f) = stream(seed, 300, seed % 2 == 0, &speech) {
+    for seed in first..first + n {
+        if let Some(f) = stream(seed, frames, seed % 2 == 0, &speech) {
             failing.push(f);
         }
     }
     println!(
-        "conform: encoder stress streams: {}/{N} bit-exact vs the reference",
-        N as usize - failing.len()
+        "conform: encoder stress streams: {}/{n} bit-exact vs the reference",
+        n as usize - failing.len()
+    );
+    assert!(failing.is_empty(), "{failing:#?}");
+}
+
+/// One synthetic signal from a fresh encoder, 40 frames at one mode (amr-nb's defects 14-16
+/// showed only so). `WB_STRESS_STARTS=<n>`: the signals (default 100), from `WB_STRESS_SEED`.
+#[test]
+fn fresh_starts_match_reference() {
+    let (first, n) = (env("WB_STRESS_SEED", 0), env("WB_STRESS_STARTS", 100));
+    let mut failing = Vec::new();
+    for seed in first..first + n {
+        let mut r = Rng::new(seed);
+        let (mode, class) = (
+            r.below(9) as usize,
+            Class::Synth(Synth::pick(&mut r, 64), 0),
+        );
+        let mut rust = Encoder::new(Dtx::Off);
+        let mut c = ref26173_sys::Encoder::new(false);
+        let (mut t, mut want) = (0, [0i16; COD_WORDS]);
+        for k in 0..40 {
+            let f = frame(&mut r, &class, &[], &mut t);
+            let w = c.encode(mode as i16, &f, &mut want);
+            if cod_words(&rust.encode(Mode::ALL[mode], &f))[..] != want[..w] {
+                failing.push(format!("seed {seed} frame {k} mode {mode}: {class:?}"));
+                break;
+            }
+        }
+    }
+    println!(
+        "conform: encoder fresh starts: {}/{n} bit-exact vs the reference",
+        n as usize - failing.len()
     );
     assert!(failing.is_empty(), "{failing:#?}");
 }

@@ -151,7 +151,10 @@ pub(crate) fn pred_lt_3or6(
 
 /// One block of 8 outputs (wrapping sums, so any tap order): `simd::pred_block`'s array form
 /// (its non-x86 body and its oracle).
-#[cfg_attr(all(target_arch = "x86_64", not(no_intrinsics)), allow(dead_code))]
+#[cfg_attr(
+    all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)),
+    allow(dead_code)
+)]
 pub(crate) fn block_portable(src: &[i16; BLOCK_IN], k: &[i16; 2 * L_INTER10]) -> [i32; B] {
     let mut acc = [0x0000_4000i32; B];
     for (t, &c) in k.iter().enumerate() {

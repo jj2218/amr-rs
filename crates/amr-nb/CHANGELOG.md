@@ -3,6 +3,15 @@
 One section per release, newest first. The release commit in the repository carries the
 section of each crate it releases.
 
+## 0.2.6 (2026-12-30)
+The output is unchanged, bit for bit, and with the default features so is the speed.
+
+Added
+- `no_std` (with `alloc`): `default-features = false`. The default feature `std` adds the run-time
+  AVX2 detection on x86-64; without it, AVX2 is used where the build enables it.
+  A dependency that already says `default-features = false` (it did nothing before) loses that
+  detection, so speed on x86-64: enable `std` there.
+
 ## 0.2.5 (2026-12-29)
 Fixed
 - The output differed from TS 26.073 in four rare cases, where the port had opencore-amr's

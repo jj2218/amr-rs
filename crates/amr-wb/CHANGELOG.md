@@ -3,6 +3,15 @@
 One section per release, newest first. The release commit in the repository carries the
 section of each crate it releases.
 
+## 0.4.5 (2026-12-30)
+The output is unchanged, bit for bit, and with the default features so is the speed.
+
+Added
+- `no_std` (with `alloc`): `default-features = false`. The default feature `std` adds the run-time
+  AVX2 detection on x86-64; without it, AVX2 is used where the build enables it.
+  A dependency that already says `default-features = false` (it did nothing before) loses that
+  detection, so speed on x86-64: enable `std` there.
+
 ## 0.4.4 (2026-12-06)
 Fixed
 - `rfc4867::write_storage`/`write_rtp` pack a bit as the decoder reads it (any non-zero value

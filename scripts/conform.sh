@@ -21,6 +21,7 @@ run() {
     fi
 }
 run amr-nb --test conformance
+NB_STRESS_STREAMS=200 run amr-nb --test vs_ref
 run amr-wb --test conformance
 run amr-wb --test enc_conformance
 WB_STRESS_STREAMS=200 run amr-wb --test vs_ref

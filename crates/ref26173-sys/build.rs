@@ -41,9 +41,10 @@ fn main() {
     for f in &objs {
         b.file(src.join(format!("{f}.c")));
     }
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    zeroed_malloc(&mut b, &out);
     assert_wrapping(&b);
     b.compile("ref26173");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     prefix_all_symbols(&b, &out.join("libref26173.a"), "refwb_");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=REF26173_DIR");

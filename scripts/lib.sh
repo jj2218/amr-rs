@@ -7,6 +7,8 @@ codecs() { for c in crates/*/; do c=${c%/}; c=${c#crates/}; [[ $c == *-sys ]] ||
 first_codec() { codecs | head -1; }
 # The codecs with cargo features (a `--no-default-features` pass in lint and test).
 featured() { local c; for c in $(codecs); do grep -q '^\[features\]' "crates/$c/Cargo.toml" && echo "$c"; done; true; }
+# The codecs that are `no_std` without their `std` feature (lint builds them for targets without std).
+no_std() { local c; for c in $(codecs); do grep -q '^std = \[\]' "crates/$c/Cargo.toml" && echo "$c"; done; true; }
 # The attribution: `trailer MSG` prints MSG with the commit trailer once (agents often end the
 # message with it already: 89 of 299 commits had two); FOOTER ends a PR body.
 TRAILER="Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"

@@ -198,7 +198,10 @@ const _: () = {
 /// fast update of v_i by exc_rev[len - 1 - i] (the samples run backwards). False, `out`
 /// partly written, as soon as a lag leaves the fast paths (max |v| > NORM_V_MAX, <x,x><v,v>
 /// >= 2^60, |temp| max|h| >= 2^(h_fac + 15)).
-#[cfg_attr(all(target_arch = "x86_64", not(no_intrinsics)), allow(dead_code))]
+#[cfg_attr(
+    all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)),
+    allow(dead_code)
+)]
 pub(crate) fn norm_lags_portable(
     p: &NormLags,
     v: &[i16; L_SUBFR],

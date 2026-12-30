@@ -35,7 +35,8 @@ grep -qw sse4_1 /proc/cpuinfo 2>/dev/null || { [ -z "$sse41" ] || echo "test: no
 # no AVX2 here (x86-64): the dispatch configuration runs the portable paths a second time
 [ "${TARGET:-}" = aarch64 ] || [ "$(uname -m)" != x86_64 ] || grep -qw avx2 /proc/cpuinfo 2>/dev/null \
     || echo "test: no AVX2 here: the dispatch configuration runs the portable paths (AVX2 copies untested)"
-# cargo features (sample-rate: the sinc tables): none of them, the converters `new` refuses skipped
+# no cargo features. sample-rate: no sinc tables, the converters `new` refuses skipped; AMR: no AVX2
+# detection, so what the shipped build runs on a CPU without it; LC3: its own square root
 nofeat=$(featured | p_args)
 [ -z "$nofeat" ] || configs+=("nofeat|--cfg oracle|target/nofeat|--no-default-features $nofeat")
 # --cfg no_intrinsics: AMR-NB's vectors (release), LC3's tests

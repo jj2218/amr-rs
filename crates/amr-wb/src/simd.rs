@@ -18,19 +18,24 @@
 use crate::cnst::{L_FRAME, L_SUBFR, M, RxFrameType};
 use crate::decoder::State;
 use crate::encoder::kernels as k;
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 use crate::synthesis::HIST_PAIRS;
 use crate::synthesis::L_FIR;
 
-/// Whether the AVX2 copies may run on this CPU.
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+/// Whether the AVX2 copies may run on this CPU. Without `std` there is no detection: whether the
+/// build enables AVX2.
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 #[inline(always)]
 fn avx2() -> bool {
-    std::arch::is_x86_feature_detected!("avx2")
+    #[cfg(feature = "std")]
+    let yes = std::arch::is_x86_feature_detected!("avx2");
+    #[cfg(not(feature = "std"))]
+    let yes = cfg!(target_feature = "avx2");
+    yes
 }
 
 /// The first of the given paths.
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 macro_rules! first {
     ($p:path $(, $rest:path)*) => {
         $p
@@ -46,7 +51,7 @@ macro_rules! kernels {
         $(#[$m])*
         #[allow(clippy::too_many_arguments)] // the C signatures
         $vis fn $name($($arg: $ty),*) $(-> $ret)? {
-            #[cfg(all(target_arch = "x86_64", not(portable)))]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
             if avx2() {
                 #[target_feature(enable = "avx2")]
                 fn avx2_copy($($arg: $ty),*) $(-> $ret)? {
@@ -68,7 +73,7 @@ pub(crate) fn decode(
     frame_type: RxFrameType,
     out: &mut [i16; L_FRAME],
 ) {
-    #[cfg(all(target_arch = "x86_64", not(portable)))]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
     if avx2() {
         #[target_feature(enable = "avx2")]
         fn avx2_copy(
@@ -132,7 +137,7 @@ kernels! {
 /// (-32768)^2 · 2, as the wrapping i32 sum does.
 #[inline(always)]
 pub(crate) fn dots4<const N: usize>(h: &[i16; L_SUBFR], p: &[i16], o: usize) -> [i32; 4] {
-    #[cfg(all(target_arch = "x86_64", not(portable)))]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
     if avx2() {
         // SAFETY: `dots4_avx2` only requires AVX2, which `avx2()` just confirmed.
         return unsafe { dots4_avx2::<N>(h, p, o) };
@@ -140,7 +145,7 @@ pub(crate) fn dots4<const N: usize>(h: &[i16; L_SUBFR], p: &[i16], o: usize) -> 
     k::dots4_portable::<N>(h, p, o)
 }
 
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 #[target_feature(enable = "avx2")]
 #[inline]
 fn dots4_avx2<const N: usize>(h: &[i16; L_SUBFR], p: &[i16], o: usize) -> [i32; 4] {
@@ -183,7 +188,7 @@ pub(crate) fn fir32<const NO: usize, const SH: i32>(
     out: &mut [i16; NO],
 ) {
     const { assert!(NO.is_multiple_of(16) && NO <= 80 && SH >= 1 && SH <= 16) };
-    #[cfg(all(target_arch = "x86_64", not(portable)))]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
     if avx2() {
         // SAFETY: `fir32_avx2` only requires AVX2, which `avx2()` just confirmed.
         return unsafe { fir32_avx2::<NO, SH>(x, c, out) };
@@ -195,7 +200,7 @@ pub(crate) fn fir32<const NO: usize, const SH: i32>(
 /// copy use this layout): the terms of the N outputs before a block of 8. On AVX2 one
 /// `pmaddwd` per history pair, the coefficient pairs of the 8 outputs against the broadcast
 /// (h[2p], h[2p + 1]) (LLVM's form of the i32 one-tap-per-pass body: `vpmulld`, dec 1.065).
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 #[inline(always)]
 pub(crate) fn hist_terms<const N: usize>(
     acc: &mut [i32; 8],
@@ -209,7 +214,7 @@ pub(crate) fn hist_terms<const N: usize>(
     crate::synthesis::hist_terms_portable::<N>(acc, c, h)
 }
 
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 #[target_feature(enable = "avx2")]
 #[inline]
 fn hist_terms_avx2<const N: usize>(acc: &mut [i32; 8], c: &[[i16; 16]; HIST_PAIRS], h: &[i16; N]) {
@@ -229,23 +234,23 @@ fn hist_terms_avx2<const N: usize>(acc: &mut [i32; 8], c: &[[i16; 16]; HIST_PAIR
 }
 
 /// Two taps as one `pmaddwd` operand: c0 in the low 16 bits, c1 in the high.
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 #[inline(always)]
 fn tap_pair(c0: i16, c1: i16) -> i32 {
     (c0 as u16 as u32 | (c1 as u16 as u32) << 16) as i32
 }
 
 /// The integer lanes [`ld`] and [`st`] move (any bit pattern is a value).
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 trait Lane: Copy {}
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 impl Lane for i16 {}
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 impl Lane for i32 {}
 
 /// One AVX2 register from the 32 bytes behind `a` (16 i16 or 8 i32): an unaligned load, safe
 /// because the reference holds them; `s[i..].first_chunk()` picks a window with one check.
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 #[target_feature(enable = "avx2")]
 #[inline]
 fn ld<T: Lane, const N: usize>(a: &[T; N]) -> core::arch::x86_64::__m256i {
@@ -255,7 +260,7 @@ fn ld<T: Lane, const N: usize>(a: &[T; N]) -> core::arch::x86_64::__m256i {
 }
 
 /// [`ld`]'s store: the 32 bytes behind `a` from one AVX2 register.
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 #[target_feature(enable = "avx2")]
 #[inline]
 fn st<T: Lane, const N: usize>(a: &mut [T; N], v: core::arch::x86_64::__m256i) {
@@ -265,7 +270,7 @@ fn st<T: Lane, const N: usize>(a: &mut [T; N], v: core::arch::x86_64::__m256i) {
     unsafe { core::arch::x86_64::_mm256_storeu_si256(a.as_mut_ptr().cast(), v) }
 }
 
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 #[target_feature(enable = "avx2")]
 #[inline]
 fn fir32_avx2<const NO: usize, const SH: i32>(
@@ -337,7 +342,7 @@ pub(crate) fn oversamp_interpolate(
     signal: &[i16; crate::synthesis::OVERSAMP_IN],
     out: &mut [i16; crate::cnst::L_SUBFR16K],
 ) {
-    #[cfg(all(target_arch = "x86_64", not(portable)))]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
     if avx2() {
         // SAFETY: `oversamp_avx2` only requires AVX2, which `avx2()` just confirmed.
         return unsafe { oversamp_avx2(signal, out) };
@@ -345,7 +350,7 @@ pub(crate) fn oversamp_interpolate(
     crate::synthesis::oversamp_interpolate_portable(signal, out)
 }
 
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 #[target_feature(enable = "avx2")]
 #[inline]
 fn oversamp_avx2(
@@ -406,7 +411,7 @@ fn oversamp_avx2(
 /// `const` assertion there); LLVM's lanes do each product in i32 (`pmaddwd`, shifts, packs).
 #[inline(always)]
 pub(crate) fn phase_conv(code: &mut [i16; L_SUBFR], imp: &[i16; L_SUBFR]) {
-    #[cfg(all(target_arch = "x86_64", not(portable)))]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
     if avx2() {
         // SAFETY: `phase_conv_avx2` only requires AVX2, which `avx2()` just confirmed.
         return unsafe { phase_conv_avx2(code, imp) };
@@ -414,7 +419,7 @@ pub(crate) fn phase_conv(code: &mut [i16; L_SUBFR], imp: &[i16; L_SUBFR]) {
     crate::excitation::phase_conv_portable(code, imp)
 }
 
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 #[target_feature(enable = "avx2")]
 #[inline]
 fn phase_conv_avx2(code: &mut [i16; L_SUBFR], imp: &[i16; L_SUBFR]) {
@@ -452,7 +457,7 @@ pub(crate) fn norm_lags(
     excf: &mut [i16; L_SUBFR],
     out: &mut [[i32; 2]],
 ) -> usize {
-    #[cfg(all(target_arch = "x86_64", not(portable)))]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
     if avx2() {
         // SAFETY: `norm_lags_avx2` only requires AVX2, which `avx2()` just confirmed.
         return unsafe { norm_lags_avx2(p, samples, excf, out) };
@@ -460,7 +465,7 @@ pub(crate) fn norm_lags(
     k::norm_lags_portable(p, samples, excf, out)
 }
 
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 #[target_feature(enable = "avx2")]
 #[inline]
 fn norm_lags_avx2(

@@ -96,9 +96,13 @@ pub(crate) fn acelp_4t64_fx_portable(
     // ones negative) rank by (dn2 descending, position ascending): one rank count per position.
     let mut pos_max = [0usize; NB_TRACK];
     for t in 0..NB_TRACK {
-        let d: [i16; NB_POS] = std::array::from_fn(|n| dn2[t + STEP * n]);
+        let d: [i16; NB_POS] = core::array::from_fn(|n| dn2[t + STEP * n]);
         let mut rank = [0i16; NB_POS];
-        if cfg!(all(target_arch = "x86_64", not(portable))) {
+        if cfg!(all(
+            target_arch = "x86_64",
+            target_feature = "sse2",
+            not(portable)
+        )) {
             // with an AVX2 copy: LLVM's form of this (one 16-lane compare per n) is the faster
             for n in 0..NB_POS {
                 for m in 0..NB_POS {
@@ -109,7 +113,7 @@ pub(crate) fn acelp_4t64_fx_portable(
             // without (portable, aarch64) the above runs scalar: (dn2, earlier position) as one
             // distinct key, one compare per pair in lanes over n (portable enc 1.084)
             let key: [i32; NB_POS] =
-                std::array::from_fn(|n| ((d[n] as i32) << 4) | (15 - n as i32));
+                core::array::from_fn(|n| ((d[n] as i32) << 4) | (15 - n as i32));
             for m in 0..NB_POS {
                 for n in 0..NB_POS {
                     rank[n] += (key[m] > key[n]) as i16;
@@ -168,7 +172,7 @@ pub(crate) fn acelp_4t64_fx_portable(
     // otherwise; in i32 lanes with mult's clamp, rr_max per lane.
     // neg[t][i]: sign[t + 4i] < 0 (sign is -32768 or 32767)
     let neg: [[bool; NB_POS]; NB_TRACK] =
-        std::array::from_fn(|t| std::array::from_fn(|i| sign[t + STEP * i] < 0));
+        core::array::from_fn(|t| core::array::from_fn(|i| sign[t + STEP * i] < 0));
     let mut rr_max = [0i32; NB_TRACK];
     for k in 0..NB_TRACK {
         // per row sign of x: negate where the signs differ (mult by -32768), else mult by 32767
@@ -214,12 +218,12 @@ pub(crate) fn acelp_4t64_fx_portable(
             }
         } else {
             start = 4;
-            let p: [usize; 4] = std::array::from_fn(|n| pos_max[ipos[n]]);
+            let p: [usize; 4] = core::array::from_fn(|n| pos_max[ipos[n]]);
             for n in 0..4 {
                 ind[n] = p[n] as i16;
             }
             ps = add(add(add(dn[p[0]], dn[p[1]]), dn[p[2]]), dn[p[3]]);
-            let q: [&[i16]; 4] = std::array::from_fn(|n| pulse(p[n], &sign));
+            let q: [&[i16]; 4] = core::array::from_fn(|n| pulse(p[n], &sign));
             for i in 0..L_SUBFR {
                 vec[i] = add(add(add(q[0][i], q[1][i]), q[2][i]), q[3][i]);
             }
@@ -526,7 +530,7 @@ fn cor_h_vec(
 pub(crate) fn dots4_portable<const N: usize>(h: &[i16; L_SUBFR], p: &[i16], o: usize) -> [i32; 4] {
     const { assert!(N <= L_SUBFR) };
     let h: &[i16; N] = h[..N].try_into().unwrap();
-    std::array::from_fn(|k| {
+    core::array::from_fn(|k| {
         let v: &[i16; N] = p[o + 4 * k..o + 4 * k + N].try_into().unwrap();
         let mut s = 0i32;
         for j in 0..N {
@@ -562,8 +566,8 @@ fn search_ixiy(
     let thres_ix = sub(nb_pos_ix, NB_MAX);
     let alp0 = l_add(l_deposit_h(*alp), 0x8000);
     let amax = |v: &[i16; NB_POS]| v.iter().map(|&c| (c as i32).abs()).max().unwrap_or(0);
-    let dx: [i16; NB_POS] = std::array::from_fn(|n| dn[track_x + STEP * n]);
-    let dy: [i16; NB_POS] = std::array::from_fn(|n| dn[track_y + STEP * n]);
+    let dx: [i16; NB_POS] = core::array::from_fn(|n| dn[track_x + STEP * n]);
+    let dy: [i16; NB_POS] = core::array::from_fn(|n| dn[track_y + STEP * n]);
     // every partial ps sum within |ps| + max|dx| + max|dy| (no i16 saturation, ps2 != -32768),
     // every partial alp sum within |alp0| + 8192·(max|cor_x| + max|cor_y|) + 16384·max|p2|
     let ps_ok = (*ps as i32).abs() + amax(&dx) + amax(&dy) <= 32767;

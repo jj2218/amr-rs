@@ -132,18 +132,18 @@ const B: usize = 8;
 // on. With the AVX2 copy, history pairs for `simd::hist_terms`' `pmaddwd`s (dec 1.073);
 // without (portable, aarch64), doubled i32 coefficients, one tap per pass of i32 lanes
 // (the pair layout was 0.975–0.985 there).
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 use crate::simd::hist_terms;
 
 /// The coefficients of the N outputs before a block (N even), as history pairs: `c[p][2i + e]`
 /// is the coefficient of y[n0 - N + 2p + e] in output n0 + i, 0 where that sample is not
 /// among output i's N predecessors outside the block (`simd::hist_terms`' layout).
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 #[inline(always)]
 fn hist_coefs<const N: usize>(a: &[i16]) -> [[i16; 2 * B]; HIST_PAIRS] {
     const { assert!(N.is_multiple_of(2) && N <= 2 * HIST_PAIRS) };
-    std::array::from_fn(|p| {
-        std::array::from_fn(|k| {
+    core::array::from_fn(|p| {
+        core::array::from_fn(|k| {
             let (i, j) = (k / 2, 2 * p + k % 2);
             if j < N && j >= i { a[N + i - j] } else { 0 }
         })
@@ -151,14 +151,14 @@ fn hist_coefs<const N: usize>(a: &[i16]) -> [[i16; 2 * B]; HIST_PAIRS] {
 }
 
 /// `hist_coefs`' capacity: the pairs of the highest order (M16K); lower orders use a prefix.
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 pub(crate) const HIST_PAIRS: usize = M16K / 2;
 
 /// `simd::hist_terms`' contract and non-AVX2 body: `acc[i] -= 2·Σ_j c(j, i)·h[j]` over the
 /// pairs of `c` (`hist_coefs`), wrapping (`pmaddwd`'s one overflow, 2·(-32768)², wraps as the
 /// wrapping sums do), doubled once. The callers' bounds keep every partial sum in range, so
 /// wrapping gives the true sums.
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 #[inline(always)]
 pub(crate) fn hist_terms_portable<const N: usize>(
     acc: &mut [i32; B],
@@ -181,17 +181,17 @@ pub(crate) fn hist_terms_portable<const N: usize>(
 
 /// `c[j][i]`: 2·(the coefficient of y[n0 - N + j] in output n0 + i) for the N outputs before
 /// a block, 0 where that sample is not among output i's N predecessors outside the block.
-#[cfg(not(all(target_arch = "x86_64", not(portable))))]
+#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2", not(portable))))]
 #[inline(always)]
 fn hist_coefs<const N: usize>(a: &[i16]) -> [[i32; B]; N] {
-    std::array::from_fn(|j| {
-        std::array::from_fn(|i| if j >= i { 2 * a[N + i - j] as i32 } else { 0 })
+    core::array::from_fn(|j| {
+        core::array::from_fn(|i| if j >= i { 2 * a[N + i - j] as i32 } else { 0 })
     })
 }
 
 /// `acc[i] -= Σ_j c[j][i]·h[j]`: the terms of the N outputs before a block, one pass of B
 /// lanes per history sample (wrapping: the callers' bounds keep every partial sum in range).
-#[cfg(not(all(target_arch = "x86_64", not(portable))))]
+#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2", not(portable))))]
 #[inline(always)]
 fn hist_terms<const N: usize>(acc: &mut [i32; B], c: &[[i32; B]; N], h: &[i16; N]) {
     for (cj, &hj) in c.iter().zip(h) {
@@ -219,10 +219,10 @@ fn syn32_fast(
     mut post: impl FnMut(usize, &[i32; B], &[i32; B]),
 ) {
     let c = hist_coefs::<M>(a);
-    let a2: [i32; B] = std::array::from_fn(|k| 2 * a[k] as i32);
+    let a2: [i32; B] = core::array::from_fn(|k| 2 * a[k] as i32);
     for n0 in (0..lg).step_by(B) {
         let mut acc_lo = [0i32; B];
-        let mut acc_hi: [i32; B] = std::array::from_fn(|i| 2 * exc[n0 + i] as i32 * a0 as i32);
+        let mut acc_hi: [i32; B] = core::array::from_fn(|i| 2 * exc[n0 + i] as i32 * a0 as i32);
         hist_terms::<M>(&mut acc_lo, &c, lo[n0..n0 + M].try_into().unwrap());
         hist_terms::<M>(&mut acc_hi, &c, hi[n0..n0 + M].try_into().unwrap());
         let (mut yh, mut yl) = ([0i32; B], [0i32; B]);
@@ -298,9 +298,9 @@ pub(crate) fn wb_syn_fast<const N: usize>(
     yy: &mut [i16],
 ) {
     let c = hist_coefs::<N>(a);
-    let a2: [i32; B] = std::array::from_fn(|k| 2 * a[k] as i32);
+    let a2: [i32; B] = core::array::from_fn(|k| 2 * a[k] as i32);
     for (n0, xb) in (0..).step_by(B).zip(xy.as_chunks_mut::<B>().0) {
-        let mut acc: [i32; B] = std::array::from_fn(|i| 2 * xb[i] as i32 * a0 as i32);
+        let mut acc: [i32; B] = core::array::from_fn(|i| 2 * xb[i] as i32 * a0 as i32);
         hist_terms::<N>(&mut acc, &c, yy[n0..n0 + N].try_into().unwrap());
         let mut y = [0i32; B];
         for m in 0..B {
@@ -480,16 +480,17 @@ pub(crate) const OVERSAMP_IN: usize = 2 * L_FILT + L_SUBFR;
 
 /// The interpolated outputs j = 5m + p (p = 1..=4, m < 16) of `oversamp_12k8_to_16k`
 /// (`crate::simd::oversamp_interpolate` dispatches; this is its portable body and oracle):
-/// `(shl(0x2000 + Σ_{t<24} FIR_UP[24(p-1) + t]·signal[4m + p + t], 2) >> 16`, plain sums as
-/// the C. Outputs 5m are left alone. Polyphase: with the input split by index mod 4, each tap
-/// of a phase is one pass over 16 contiguous lanes (m).
+/// `(shl(0x2000 + Σ_{t<24} FIR_UP[24(p-1) + t]·signal[4m + p + t], 2) >> 16`. The C's
+/// `L_mac` chain is this clamped plain sum by `excitation::CHAIN_IS_CLAMPED_SUM`'s argument (the
+/// largest Σ|c| of a phase is 37140 < 49152). Outputs 5m are left alone. Polyphase: with
+/// the input split by index mod 4, each tap of a phase is one pass over 16 contiguous lanes (m).
 #[inline(always)]
 pub(crate) fn oversamp_interpolate_portable(
     signal: &[i16; OVERSAMP_IN],
     sig16k: &mut [i16; L_SUBFR16K],
 ) {
     const N: usize = L_SUBFR16K / 5;
-    let ph: [[i16; 22]; 4] = std::array::from_fn(|r| std::array::from_fn(|q| signal[4 * q + r]));
+    let ph: [[i16; 22]; 4] = core::array::from_fn(|r| core::array::from_fn(|q| signal[4 * q + r]));
     for p in 1..5 {
         let fir = &FIR_UP[(p - 1) * 24..p * 24];
         let mut acc = [0x2000i32; N];
@@ -516,7 +517,7 @@ pub(crate) fn oversamp_interpolate_portable(
 fn fir31(x: &[i16; L_FIR + L_SUBFR16K + 1], fir: &[i16; L_FIR + 1], out: &mut [i16; L_SUBFR16K]) {
     let abs_sum: i64 = fir.iter().map(|&c| (c as i64).abs()).sum();
     let max = x.iter().map(|&v| (v as i64).abs()).max().unwrap();
-    let fir32: [i16; L_FIR + 2] = std::array::from_fn(|k| if k <= L_FIR { fir[k] } else { 0 });
+    let fir32: [i16; L_FIR + 2] = core::array::from_fn(|k| if k <= L_FIR { fir[k] } else { 0 });
     if 2 * max * abs_sum < 1 << 31 {
         // round(2l) = clamp16((2l + 2^15) >> 16) = clamp16((l + 2^14) >> 15), |l| < 2^30
         crate::simd::fir32::<L_SUBFR16K, 15>(x, &fir32, out);
@@ -558,7 +559,7 @@ pub(crate) fn fir32_portable<const NO: usize, const SH: i32>(
 /// `band_pass_6k_7k`: 31-tap FIR on `signal >> 2`, in place.
 pub(crate) fn band_pass_6k_7k(signal: &mut [i16; L_SUBFR16K], mem: &mut [i16; L_FIR]) {
     // the table holds taps 0..=29; the filter is symmetric (tap 30 = tap 0)
-    let fir: [i16; L_FIR + 1] = std::array::from_fn(|k| FIR_6K_7K[k.min(L_FIR - k)]);
+    let fir: [i16; L_FIR + 1] = core::array::from_fn(|k| FIR_6K_7K[k.min(L_FIR - k)]);
     let mut x = [0i16; L_FIR + L_SUBFR16K + 1];
     x[..L_FIR].copy_from_slice(mem);
     for (d, &s) in x[L_FIR..].iter_mut().zip(signal.iter()) {
@@ -687,9 +688,9 @@ fn hist_terms_matches_direct_sum() {
         let c = hist_coefs::<N>(&a);
         let (mut x, mut y) = (acc0, acc0);
         hist_terms::<N>(&mut x, &c, &h);
-        #[cfg(all(target_arch = "x86_64", not(portable)))]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
         hist_terms_portable::<N>(&mut y, &c, &h); // the AVX2 copy's fallback and oracle
-        #[cfg(not(all(target_arch = "x86_64", not(portable))))]
+        #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2", not(portable))))]
         hist_terms::<N>(&mut y, &c, &h);
         let want: [i32; B] = std::array::from_fn(|i| {
             let d: i64 = (i..N).map(|j| a[N + i - j] as i64 * h[j] as i64).sum();

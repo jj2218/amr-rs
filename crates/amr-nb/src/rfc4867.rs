@@ -20,6 +20,8 @@
 //! # Ok::<(), rfc4867::Error>(())
 //! ```
 
+use alloc::vec::Vec;
+
 use crate::{MAX_SERIAL_SIZE, Mode, RxFrameType, SID_BITS, tables};
 
 /// Magic number that starts a single-channel `.amr` file.
@@ -79,8 +81,8 @@ pub enum Error {
     NotPackable,
 }
 
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Error::BadMagic => f.write_str("not a single-channel AMR file (no #!AMR header)"),
             Error::Truncated => f.write_str("data ends inside a header or frame"),
@@ -90,7 +92,7 @@ impl std::fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl core::error::Error for Error {}
 
 /// Reads a single-channel `.amr` file (magic, then one header octet + padded frame per frame)
 /// as a stream of frames. A frame of type 9..=11 yields `Err(UnsupportedFrameType)` and reading
@@ -123,7 +125,7 @@ pub fn read_storage(data: &[u8]) -> Result<impl Iterator<Item = Result<Frame, Er
     let body = data.strip_prefix(STORAGE_MAGIC).ok_or(Error::BadMagic)?;
     let mut r = BitReader { data: body, pos: 0 };
     let mut done = false;
-    Ok(std::iter::from_fn(move || {
+    Ok(core::iter::from_fn(move || {
         if done || r.remaining() == 0 {
             return None;
         }

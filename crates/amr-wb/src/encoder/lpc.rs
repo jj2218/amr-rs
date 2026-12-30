@@ -224,6 +224,7 @@ fn chebps2_lanes<const L: usize>(x: &[i16; L], f: &[i16], n: usize) -> [i16; L] 
 /// 2^27.
 const CHEB_U_MAX: i64 = 313_000_000;
 const _: () = assert!(6 * CHEB_U_MAX + (1 << 28) + (1 << 17) < 1 << 31);
+const _: () = assert!(2 * 4096 * 18432 + (1 << 27) < CHEB_U_MAX);
 
 /// `chebps2` without saturation: each (hi, lo) `b` of the C, split by `L_Extract` from an even
 /// `t`, is one word u = t >> 1 = hi·2^15 + lo, and `Mpy_32_16(hi, lo, x)` is 2·((u·x) >> 15).
@@ -231,13 +232,14 @@ const _: () = assert!(6 * CHEB_U_MAX + (1 << 28) + (1 << 17) < 1 << 31);
 /// `L_msu(b2_l, 1)` is then u0 = 2·((u1·x) >> 15) - u2 + 4096·f_i (the Chebyshev
 /// recursion), the last t = 2·((u1·x) >> 15) - 2·u2 + 4096·f_n, and `extract_h(L_shl(t, 6))`
 /// = clamp16(t >> 10) (saturation is a monotone clamp). Exact while every |u| <=
-/// `CHEB_U_MAX` (checked over all lanes and levels; `None` otherwise).
+/// `CHEB_U_MAX`: checked over all lanes from the third on (`None` otherwise); the first two are
+/// below it, as |f[0]| = |a[0] ± a[16]| / 2 <= 18432 (a[0] = 4096): |u| <= 2·4096·18432 + 2^27.
 #[inline(always)]
 fn chebps2_plain<const L: usize>(x: &[i16; L], f: &[i16], n: usize) -> Option<[i16; L]> {
     let m = |u: i64, x: i16| 2 * ((u * x as i64) >> 15);
     let u2_0 = 4096 * f[0] as i64;
     let mut u2 = [u2_0; L];
-    let mut u1: [i64; L] = std::array::from_fn(|i| m(u2_0, x[i]) + 4096 * f[1] as i64);
+    let mut u1: [i64; L] = core::array::from_fn(|i| m(u2_0, x[i]) + 4096 * f[1] as i64);
     let mut big = [0i64; L];
     for &fi in &f[2..n] {
         for i in 0..L {
@@ -249,7 +251,7 @@ fn chebps2_plain<const L: usize>(x: &[i16; L], f: &[i16], n: usize) -> Option<[i
     if big.iter().any(|&b| b > CHEB_U_MAX) {
         return None;
     }
-    Some(std::array::from_fn(|i| {
+    Some(core::array::from_fn(|i| {
         let t = m(u1[i], x[i]) - 2 * u2[i] + 2048 * 2 * f[n] as i64;
         let cheb = (t >> 10).clamp(-32768, 32767) as i16;
         if cheb == -32768 { -32767 } else { cheb }
@@ -279,7 +281,7 @@ fn chebps2_chain<const L: usize>(x: &[i16; L], f: &[i16], n: usize) -> [i16; L] 
             (b1_h[i], b1_l[i]) = (b0_h, b0_l);
         }
     }
-    std::array::from_fn(|i| {
+    core::array::from_fn(|i| {
         let mut t0 = mpy_32_16(b1_h[i], b1_l[i], x[i]);
         t0 = l_mac(t0, b2_h[i], -32768);
         t0 = l_msu(t0, b2_l[i], 1);
@@ -293,7 +295,7 @@ fn chebps2_chain<const L: usize>(x: &[i16; L], f: &[i16], n: usize) -> [i16; L] 
 #[inline(always)]
 fn cheb_grid(f: &[i16], n: usize) -> [i16; GRID_POINTS + 1] {
     const P: usize = (GRID_POINTS + 1).next_multiple_of(16);
-    let x: [i16; P] = std::array::from_fn(|j| VOGRID[j.min(GRID_POINTS)]);
+    let x: [i16; P] = core::array::from_fn(|j| VOGRID[j.min(GRID_POINTS)]);
     let mut y = [0i16; GRID_POINTS + 1];
     for (b, xb) in x.as_chunks::<16>().0.iter().enumerate() {
         let yb = chebps2_lanes(xb, f, n);
@@ -463,7 +465,7 @@ static BN5: Book<4, 32> = Book::new(&DICO5_ISF_NOISE);
 
 /// The prediction residual `isf1 - mean - MU·past` of both quantisers.
 fn residual(isf1: &[i16; M], past_isfq: &[i16; M]) -> [i16; M] {
-    std::array::from_fn(|i| sub(sub(isf1[i], MEAN_ISF[i]), mult(MU, past_isfq[i])))
+    core::array::from_fn(|i| sub(sub(isf1[i], MEAN_ISF[i]), mult(MU, past_isfq[i])))
 }
 
 /// One split of a two-stage VQ: for each first-stage survivor of `isf` (dimension `dim1`,
@@ -758,6 +760,53 @@ mod vs_ref_direct {
     use ref26173_sys::with_ref;
 
     use ref26173_sys::{refwb_Az_isp, refwb_Levinson};
+
+    /// The autocorrelations of steady tones over a band on a little noise: coefficients of 8.0
+    /// and more, which the last `round(L_shl())` saturates (opencore's amr-nb wrapped there).
+    #[test]
+    fn levinson_on_steady_tones_matches_reference() {
+        let mut r = Rng::new(33);
+        let (mut mem, mut memc) = ([0i16; M + 2], [0i16; M + 2]);
+        let mut clamped = 0;
+        for n in 0..20_000 {
+            let count = 2 + r.below(9);
+            let top = 0.05 + r.below(4000) as f64 / 10_000.0;
+            let tones: Vec<(f64, f64)> = (0..count)
+                .map(|k| {
+                    let f = top * (k as f64 + r.below(100) as f64 / 100.0) / count as f64;
+                    (f, (1 + r.below(100)) as f64 / 100.0)
+                })
+                .collect();
+            let noise = 10f64.powi(-(r.below(7) as i32));
+            let energy = tones.iter().map(|t| t.1).sum::<f64>() + noise;
+            let (mut rh, mut rl) = ([0i16; M + 1], [0i16; M + 1]);
+            for i in 0..=M {
+                let w = std::f64::consts::TAU * i as f64;
+                let v = tones.iter().map(|&(f, p)| p * (w * f).cos()).sum::<f64>()
+                    + if i == 0 { noise } else { 0.0 };
+                (rh[i], rl[i]) = l_extract((v / energy * 2f64.powi(30)) as i32);
+            }
+            let (mut a, mut ac) = ([0i16; M + 1], [0i16; M + 1]);
+            let (mut rc, mut rcc) = ([0i16; M], [0i16; M]);
+            levinson(&rh, &rl, &mut a, &mut rc, &mut mem);
+            // SAFETY: buffers of the sizes the reference reads and writes.
+            with_ref(|| unsafe {
+                refwb_Levinson(
+                    rh.as_mut_ptr(),
+                    rl.as_mut_ptr(),
+                    ac.as_mut_ptr(),
+                    rcc.as_mut_ptr(),
+                    memc.as_mut_ptr(),
+                );
+            });
+            assert_eq!((a, rc, mem), (ac, rcc, memc), "{n}: {tones:?} + {noise}");
+            clamped += usize::from(a.contains(&i16::MAX) || a.contains(&i16::MIN));
+        }
+        assert!(
+            clamped > 100,
+            "coefficients clamped at 8.0: {clamped} cases"
+        );
+    }
 
     /// Arbitrary autocorrelations (often not positive definite: Levinson's unstable-filter
     /// fallback) and arbitrary A(z) (fewer than 15 ISPs found: Az_isp's fallback).

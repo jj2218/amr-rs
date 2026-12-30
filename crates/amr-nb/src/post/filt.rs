@@ -133,7 +133,10 @@ pub(crate) fn syn_out_of_range(s: i32) -> u32 {
 /// from `old[..M]` (the M outputs before the first block) and `x`, wrapping i32 sums as
 /// `pmaddwd` makes them. Outputs as i16 (exact unless the flag is set); returns the OR of
 /// `syn_out_of_range`.
-#[cfg_attr(all(target_arch = "x86_64", not(no_intrinsics)), allow(dead_code))]
+#[cfg_attr(
+    all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)),
+    allow(dead_code)
+)]
 pub(crate) fn syn_blocks_portable(
     t: &SynTab,
     old: &[i16; 16],
@@ -259,7 +262,10 @@ fn block_acc<const B: usize>(a: &[i16], x: &[i16], n: usize) -> [i32; B] {
 }
 
 /// `simd::residu_block`'s array form over its window `w` = x[n..n + M + 8].
-#[cfg_attr(all(target_arch = "x86_64", not(no_intrinsics)), allow(dead_code))]
+#[cfg_attr(
+    all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)),
+    allow(dead_code)
+)]
 pub(crate) fn residu_block_portable(a: &[i16; M + 1], w: &[i16; M + 8]) -> [i32; 8] {
     block_acc::<8>(a, w, 0)
 }

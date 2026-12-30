@@ -17,6 +17,9 @@
 //! without voice activity. The two agree on every conformance vector; they differ only when
 //! NO_DATA frames arrive in the middle of speech (frame loss signalled as NO_DATA).
 //!
+//! `no_std` (with `alloc`) without the default feature `std`, which adds the run-time AVX2
+//! detection on x86-64; the output is the same.
+//!
 //! ```
 //! use amr_wb::{Decoder, Dtx, Encoder, L_FRAME, Mode, rfc4867};
 //!
@@ -42,6 +45,13 @@
 //! assert_eq!(out.len(), pcm.len());
 //! # Ok::<(), rfc4867::Error>(())
 //! ```
+
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
+
 mod basic_op;
 mod bits;
 mod cnst;

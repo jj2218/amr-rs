@@ -9,6 +9,9 @@
 //! frame into an [`rfc4867::Frame`] (frame type, mode and serial bits); the [`Decoder`] turns
 //! one back into PCM; [`rfc4867`] converts frames to and from bytes.
 //!
+//! `no_std` (with `alloc`) without the default feature `std`, which adds the run-time AVX2
+//! detection on x86-64; the output is the same.
+//!
 //! ```
 //! use amr_nb::{Decoder, Dtx, Encoder, L_FRAME, Mode, rfc4867};
 //!
@@ -35,6 +38,11 @@
 //! assert_eq!(out.len(), pcm.len());
 //! # Ok::<(), rfc4867::Error>(())
 //! ```
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
 
 mod basic_op;
 mod cnst;

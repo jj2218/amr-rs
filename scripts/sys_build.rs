@@ -89,6 +89,15 @@ pub fn legacy_c(b: &mut cc::Build) -> &mut cc::Build {
         .flag("-Werror=incompatible-pointer-types")
 }
 
+/// `malloc` that zeroes: the 3GPP coders read state their init leaves unwritten (AMR-WB's VAD
+/// `stat_count`), so their output would depend on what the heap block held before.
+pub fn zeroed_malloc(b: &mut cc::Build, out: &Path) {
+    let h = out.join("zeroed_malloc.h");
+    let text = "#include <stdlib.h>\n#define malloc(n) calloc(1, (n))\n";
+    std::fs::write(&h, text).unwrap();
+    b.flag("-include").flag(h);
+}
+
 /// The words ending in `ext` of a makefile's `VAR = a.o b.o \` list, continued lines included.
 pub fn makefile_list(makefile: &str, var: &str, ext: &str) -> Vec<String> {
     let mut lines = makefile.lines().skip_while(|l| {

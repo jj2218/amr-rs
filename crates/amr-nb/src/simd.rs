@@ -28,15 +28,20 @@ use crate::encoder::gain_q::{
 use crate::encoder::lpc::vq_pair_portable;
 use crate::encoder::pitch_cl::convolve_portable;
 
-/// Whether the AVX2 copies may run on this CPU.
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+/// Whether the AVX2 copies may run on this CPU. Without `std` there is no detection: whether the
+/// build enables AVX2.
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 #[inline(always)]
 fn avx2() -> bool {
-    std::arch::is_x86_feature_detected!("avx2")
+    #[cfg(feature = "std")]
+    let yes = std::arch::is_x86_feature_detected!("avx2");
+    #[cfg(not(feature = "std"))]
+    let yes = cfg!(target_feature = "avx2");
+    yes
 }
 
 /// The first of the given paths.
-#[cfg(all(target_arch = "x86_64", not(portable)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
 macro_rules! first {
     ($p:path $(, $rest:path)*) => {
         $p
@@ -52,7 +57,7 @@ macro_rules! kernels {
         $(#[$m])*
         #[allow(clippy::too_many_arguments)] // the C signatures
         $vis fn $name($($arg: $ty),*) $(-> $ret)? {
-            #[cfg(all(target_arch = "x86_64", not(portable)))]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(portable)))]
             if avx2() {
                 #[target_feature(enable = "avx2")]
                 fn avx2_copy($($arg: $ty),*) $(-> $ret)? {
@@ -69,14 +74,14 @@ macro_rules! kernels {
 /// 8 × 8 transpose of i16 rows (`cb::transpose8_portable`'s three interleave rounds) as SSE2
 /// `punpck` intrinsics: SSE2 is x86_64's baseline, so both paths run this one source. Written
 /// over arrays, SLP rebuilt the network as 64 element loads (`vpinsrw`, ~2 uops each).
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[inline(always)]
 pub(crate) fn transpose8(r: [[i16; 8]; 8]) -> [[i16; 8]; 8] {
     // SAFETY: SSE2 is in the x86_64 baseline.
     unsafe { transpose8_sse2(r) }
 }
 
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[target_feature(enable = "sse2")]
 #[inline]
 fn transpose8_sse2(r: [[i16; 8]; 8]) -> [[i16; 8]; 8] {
@@ -126,20 +131,20 @@ fn transpose8_sse2(r: [[i16; 8]; 8]) -> [[i16; 8]; 8] {
 }
 
 /// Other targets: the array form.
-#[cfg(any(not(target_arch = "x86_64"), no_intrinsics))]
+#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics))))]
 pub(crate) use cb::transpose8_portable as transpose8;
 
 /// The integer lanes [`ld`] and [`st`] move (any bit pattern is a value).
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 trait Lane: Copy {}
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 impl Lane for i16 {}
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 impl Lane for i32 {}
 
 /// One SSE2 register from the 16 bytes behind `a` (8 i16 or 4 i32): an unaligned load, safe
 /// because the reference holds them; `s[i..].first_chunk()` picks a window with one check.
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[target_feature(enable = "sse2")]
 #[inline]
 fn ld<T: Lane, const N: usize>(a: &[T; N]) -> core::arch::x86_64::__m128i {
@@ -149,7 +154,7 @@ fn ld<T: Lane, const N: usize>(a: &[T; N]) -> core::arch::x86_64::__m128i {
 }
 
 /// [`ld`]'s store: the 16 bytes behind `a` from one SSE2 register.
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[target_feature(enable = "sse2")]
 #[inline]
 fn st<T: Lane, const N: usize>(a: &mut [T; N], v: core::arch::x86_64::__m128i) {
@@ -167,7 +172,7 @@ fn st<T: Lane, const N: usize>(a: &mut [T; N], v: core::arch::x86_64::__m128i) {
 /// difference here: |prod| < 2^15 and |v| <= NORM_V_MAX, so a sum past ±32767 fails the next
 /// lag's range test either way; no update follows the last lag.) Over arrays the update and
 /// the dots ran as two out-of-line passes through memory per lag.
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[inline(always)]
 pub(crate) fn norm_lags(
     p: &crate::encoder::pitch_cl::NormLags,
@@ -179,7 +184,7 @@ pub(crate) fn norm_lags(
     unsafe { norm_lags_sse2(p, v, exc_rev, out) }
 }
 
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[target_feature(enable = "sse2")]
 #[inline]
 fn norm_lags_sse2(
@@ -257,7 +262,7 @@ fn norm_lags_sse2(
 }
 
 /// Other targets: the array form.
-#[cfg(any(not(target_arch = "x86_64"), no_intrinsics))]
+#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics))))]
 pub(crate) use crate::encoder::pitch_cl::norm_lags_portable as norm_lags;
 
 /// Four correlations at once (`dots4_portable` is the contract and the oracle):
@@ -265,14 +270,14 @@ pub(crate) use crate::encoder::pitch_cl::norm_lags_portable as norm_lags;
 /// `pmaddwd` per window, the four sums reduced together (one transpose-add). For `comp_corr`
 /// (auto-vectorised, LLVM kept x sign-extended to i32 across its lag loop and re-packed it
 /// every lag: `vpackssdw` + `vextracti128` per 8 samples) and `autocorr`.
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[inline(always)]
 pub(crate) fn dots4<const L: usize>(x: &[i16; L], w: &[i16], off: usize) -> [i32; 4] {
     // SAFETY: SSE2 is in the x86_64 baseline.
     unsafe { dots4_sse2::<L>(x, w, off) }
 }
 
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[target_feature(enable = "sse2")]
 #[inline]
 fn dots4_sse2<const L: usize>(x: &[i16; L], w: &[i16], off: usize) -> [i32; 4] {
@@ -301,7 +306,10 @@ fn dots4_sse2<const L: usize>(x: &[i16; L], w: &[i16], off: usize) -> [i32; 4] {
 }
 
 /// `dots4`' array form (its non-x86 body and oracle).
-#[cfg_attr(all(target_arch = "x86_64", not(no_intrinsics)), allow(dead_code))]
+#[cfg_attr(
+    all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)),
+    allow(dead_code)
+)]
 pub(crate) fn dots4_portable<const L: usize>(x: &[i16; L], w: &[i16], off: usize) -> [i32; 4] {
     core::array::from_fn(|k| {
         x.iter()
@@ -311,7 +319,7 @@ pub(crate) fn dots4_portable<const L: usize>(x: &[i16; L], w: &[i16], off: usize
 }
 
 /// Other targets: the array form.
-#[cfg(any(not(target_arch = "x86_64"), no_intrinsics))]
+#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics))))]
 pub(crate) use dots4_portable as dots4;
 
 /// `vq_subvec_portable` (the contract and the oracle) in SSE2 i16 lanes, 8 codewords per
@@ -319,7 +327,7 @@ pub(crate) use dots4_portable as dots4;
 /// codeword's sum of t^2 over its components is `pmaddwd` of the components interleaved
 /// pairwise (a pair wraps only at (-32768)^2, as the wrapping i32 sum does). SSE2 has no
 /// `pmulld`: in i32 lanes the search was 3.7x its AVX2 copy. The portable build's body.
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[inline(always)]
 pub(crate) fn vq_subvec_sse2<const D: usize>(
     lsf_r1: &mut [i16],
@@ -330,7 +338,7 @@ pub(crate) fn vq_subvec_sse2<const D: usize>(
     unsafe { vq_subvec_in_sse2::<D>(lsf_r1, cols, wf1) }
 }
 
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[target_feature(enable = "sse2")]
 #[inline]
 fn vq_subvec_in_sse2<const D: usize>(lsf_r1: &mut [i16], cols: &[&[i16]; D], wf1: &[i16]) -> i16 {
@@ -394,7 +402,7 @@ fn vq_subvec_in_sse2<const D: usize>(lsf_r1: &mut [i16], cols: &[&[i16]; D], wf1
 }
 
 /// Other targets: the array form.
-#[cfg(any(not(target_arch = "x86_64"), no_intrinsics))]
+#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics))))]
 #[inline(always)]
 pub(crate) fn vq_subvec_sse2<const D: usize>(
     lsf_r1: &mut [i16],
@@ -408,14 +416,14 @@ pub(crate) fn vq_subvec_sse2<const D: usize>(
 /// oracle) over the window w = x[n..n + 18]: wrapping sums 0x800 + sum_k a[k] w[10 - k + i],
 /// the taps in pairs (k, k + 1) as `pmaddwd` over windows 10 - k and 9 - k interleaved, the
 /// last tap against zeros.
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[inline(always)]
 pub(crate) fn residu_block(a: &[i16; 11], w: &[i16; 18]) -> [i32; 8] {
     // SAFETY: SSE2 is in the x86_64 baseline.
     unsafe { residu_block_sse2(a, w) }
 }
 
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[target_feature(enable = "sse2")]
 #[inline]
 fn residu_block_sse2(a: &[i16; 11], w: &[i16; 18]) -> [i32; 8] {
@@ -455,21 +463,21 @@ fn residu_block_sse2(a: &[i16; 11], w: &[i16; 18]) -> [i32; 8] {
 }
 
 /// Other targets: the array form.
-#[cfg(any(not(target_arch = "x86_64"), no_intrinsics))]
+#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics))))]
 pub(crate) use crate::post::filt::residu_block_portable as residu_block;
 
 /// `pred_lt_3or6`'s block of 8 outputs (`pred_lt::block_portable` is the contract and the
 /// oracle): wrapping sums 0x4000 + sum_t src[i + t] k[t], the taps in pairs as `pmaddwd`
 /// (windows t and t + 1 interleaved against the broadcast pair (k[t], k[t + 1])). Over arrays
 /// the pair form went scalar and the per-tap form is `pmullw`/`pmulhw` + unpacks per tap.
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[inline(always)]
 pub(crate) fn pred_block(src: &[i16; 27], k: &[i16; 20]) -> [i32; 8] {
     // SAFETY: SSE2 is in the x86_64 baseline.
     unsafe { pred_block_sse2(src, k) }
 }
 
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[target_feature(enable = "sse2")]
 #[inline]
 fn pred_block_sse2(src: &[i16; 27], k: &[i16; 20]) -> [i32; 8] {
@@ -511,7 +519,7 @@ fn pred_block_sse2(src: &[i16; 27], k: &[i16; 20]) -> [i32; 8] {
 }
 
 /// Other targets: the array form.
-#[cfg(any(not(target_arch = "x86_64"), no_intrinsics))]
+#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics))))]
 pub(crate) use crate::excitation::pred_lt::block_portable as pred_block;
 
 /// `syn_fast`'s blocks of 8 outputs (`filt::syn_blocks_portable` is the contract and the
@@ -523,7 +531,7 @@ pub(crate) use crate::excitation::pred_lt::block_portable as pred_block;
 /// the chain (1.2× slower). The outputs and the history stay in registers from block
 /// to block (stored as elements and reloaded as vectors they missed store forwarding). Over
 /// arrays, LLVM spilled the lanes (2× slower) and scalarised pair-interleaved columns.
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[inline(always)]
 pub(crate) fn syn_blocks(
     t: &crate::post::filt::SynTab,
@@ -535,7 +543,7 @@ pub(crate) fn syn_blocks(
     unsafe { syn_blocks_sse2(t, old, x, y) }
 }
 
-#[cfg(all(target_arch = "x86_64", not(no_intrinsics)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics)))]
 #[target_feature(enable = "sse2")]
 #[inline]
 fn syn_blocks_sse2(
@@ -621,7 +629,7 @@ fn syn_blocks_sse2(
 }
 
 /// Other targets: the array form.
-#[cfg(any(not(target_arch = "x86_64"), no_intrinsics))]
+#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2", not(no_intrinsics))))]
 pub(crate) use crate::post::filt::syn_blocks_portable as syn_blocks;
 
 kernels! {

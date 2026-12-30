@@ -22,6 +22,8 @@ mod vad2;
 #[cfg(all(test, oracle))]
 pub(crate) mod vs_ref;
 
+use alloc::boxed::Box;
+
 use crate::basic_op::{Flag, add, extract_h, l_mult, l_shl, round, sub};
 use crate::cnst::{
     CodecMode, L_FRAME, L_INTERPOL, L_SUBFR, M, MAX_SERIAL_SIZE, MP1, Mode, PIT_MAX, RxFrameType,
@@ -827,8 +829,8 @@ impl Encoder {
 }
 
 /// The DTX setting; the rest is the codec's internal memory.
-impl std::fmt::Debug for Encoder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for Encoder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Encoder")
             .field("dtx", &self.cod.dtx_mode)
             .finish_non_exhaustive()

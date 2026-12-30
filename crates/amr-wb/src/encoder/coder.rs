@@ -195,7 +195,7 @@ impl CoderState {
         self.l_gc_thres = 0;
         if reset_all {
             // everything as `new` spells it, but the VAD: `wb_vad_reset` keeps `stat_count`
-            let mut vad = std::mem::replace(&mut self.vad, VadState::new());
+            let mut vad = core::mem::replace(&mut self.vad, VadState::new());
             vad.reset();
             *self = Self { vad, ..Self::new() };
         }
@@ -307,8 +307,8 @@ impl CoderState {
         scale_signal(&mut old_exc[..OLD_EXC], exp);
         scale_signal(&mut self.mem_syn, exp);
         scale_signal(&mut self.mem_decim2, exp);
-        scale_signal(std::slice::from_mut(&mut self.mem_wsp), exp);
-        scale_signal(std::slice::from_mut(&mut self.mem_w0), exp);
+        scale_signal(core::slice::from_mut(&mut self.mem_wsp), exp);
+        scale_signal(core::slice::from_mut(&mut self.mem_w0), exp);
 
         crate::stages::mark(crate::stages::E_PRE);
         // VAD (on the new speech, slightly ahead), DTX

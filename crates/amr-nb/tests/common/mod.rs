@@ -4,6 +4,9 @@
 use std::path::{Path, PathBuf};
 
 pub mod g711;
+pub mod stress;
+#[path = "../../src/testutil.rs"]
+pub mod testutil;
 pub use g711::Law;
 
 pub use amr_nb::{L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType};

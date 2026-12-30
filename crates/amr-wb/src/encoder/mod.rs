@@ -29,12 +29,17 @@ pub(crate) mod kernels {
     pub(crate) use super::lpc::{
         autocorr_portable, az_isp_portable, qpisf_2s_36b_portable, qpisf_2s_46b_portable,
     };
-    #[cfg_attr(any(portable, not(target_arch = "x86_64")), allow(unused_imports))]
+    #[cfg_attr(
+        not(all(target_arch = "x86_64", target_feature = "sse2", not(portable))),
+        allow(unused_imports)
+    )]
     pub(crate) use super::pitch::LAGS_V_MAX; // the AVX2 body's range bound
     pub(crate) use super::pitch::{Lags, norm_lags_portable, pitch_fr4_portable};
     pub(crate) use super::pitch_ol::pitch_med_ol_portable;
     pub(crate) use super::preprocess::{NB_COEF_DOWN, decim_12k8_portable};
 }
+
+use alloc::boxed::Box;
 
 use crate::cnst::{EHF_MASK, L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType};
 use crate::rfc4867::Frame;
@@ -120,7 +125,9 @@ impl Encoder {
         }
     }
 
-    /// Back to the initial state (the DTX setting is kept).
+    /// Back to the initial state (the DTX setting is kept), as the reference resets on a homing
+    /// frame: all but one counter of the voice activity detector (its stationarity count), which
+    /// can change DTX decisions right after. For a fresh state, make a new encoder.
     pub fn reset(&mut self) {
         self.st.reset(true);
         self.sid_update_counter = 3;
@@ -183,8 +190,8 @@ impl Encoder {
 }
 
 /// The DTX setting; the rest is the codec's internal memory.
-impl std::fmt::Debug for Encoder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for Encoder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Encoder")
             .field("dtx", &self.dtx)
             .finish_non_exhaustive()

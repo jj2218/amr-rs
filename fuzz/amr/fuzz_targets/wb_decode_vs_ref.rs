@@ -1,8 +1,10 @@
 //! AMR-WB decoder differential: the Rust `amr_wb::Decoder` against the TS 26.173 reference
 //! decoder (`ref26173_sys::Decoder`, its `decoder.c` frame loop with homing), frame by frame.
-//! Input per frame: one byte (RX frame type `% 8`, mode `>> 3 % 9`) and 60 bytes of serial
-//! bits (477 used; bits past the frame's size are zero, as a storage reader leaves them).
-//! Any PCM difference is a crash.
+//! Input per frame: one byte (RX frame type `% 8`, mode `(>> 3 & 15) % 9`, bit 7: raw) and 60
+//! bytes of serial bits (477 used; bits past the frame's size are zero, as a storage reader
+//! leaves them). Any PCM difference is a crash. A raw frame keeps the bits past its size (the
+//! homing test reads a NO_DATA frame's too) and gives the Rust decoder values other than 1 for
+//! the 1 bits (`!= 0`).
 //!
 //! The one deliberate difference (CR 26.173-0027..29, NO_DATA during speech; see the amr-wb
 //! crate docs) is kept out by construction, as in `crates/amr-wb/tests/common/stress.rs`:
@@ -31,7 +33,7 @@ fuzz_target!(|data: &[u8]| {
     let mut in_dtx = false;
     for (i, chunk) in data.as_chunks::<61>().0.iter().enumerate() {
         let mut ft = TYPES[usize::from(chunk[0] % 8)];
-        let mode = Mode::from_index(usize::from(chunk[0] >> 3) % 9).unwrap();
+        let mode = Mode::from_index(usize::from(chunk[0] >> 3 & 15) % 9).unwrap();
         if ft == NoData && !in_dtx {
             ft = SpeechLost;
         }
@@ -45,11 +47,13 @@ fuzz_target!(|data: &[u8]| {
             NoData | SpeechLost => 0,
             _ => mode.bits(),
         };
+        let raw = chunk[0] & 0x80 != 0;
         let bits: [i16; MAX_SERIAL_SIZE] = std::array::from_fn(|k| {
-            if k < nbits {
-                i16::from(chunk[1 + k / 8] >> (k % 8) & 1)
-            } else {
-                0
+            let bit = i16::from(chunk[1 + k / 8] >> (k % 8) & 1);
+            match (raw, k < nbits) {
+                (true, _) => bit * [1, 2, -1, i16::MIN][k % 4],
+                (false, true) => bit,
+                (false, false) => 0,
             }
         });
         let mut r = [0i16; L_FRAME];

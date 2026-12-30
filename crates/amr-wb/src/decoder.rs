@@ -1,6 +1,8 @@
 //! The decoder: state (`Decoder_State`), one frame (`pvDecoder_AmrWb`), homing
 //! (`homing_amr_wb_dec.cpp`) and the frame loop of opencore's `amrwb/wrapper.cpp`.
 
+use alloc::boxed::Box;
+
 use crate::basic_op::*;
 use crate::bits::Bits;
 use crate::cnst::*;
@@ -574,8 +576,8 @@ pub struct Decoder {
 }
 
 /// `Decoder { .. }`: the state is the codec's internal memory.
-impl std::fmt::Debug for Decoder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for Decoder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Decoder").finish_non_exhaustive()
     }
 }
@@ -605,7 +607,8 @@ impl Decoder {
 
     /// Decodes one frame. `bits` holds the frame's serial bits, one per element (0 or 1), in
     /// TS 26.173 parameter order: `mode.bits()` of them for speech frames, [`SID_BITS`] for
-    /// SID frames, none read for [`RxFrameType::NoData`] and [`RxFrameType::SpeechLost`].
+    /// SID frames. [`RxFrameType::NoData`] and [`RxFrameType::SpeechLost`] frames carry none:
+    /// pass zeros (only the test for the decoder homing frame reads them, as the reference's).
     /// `mode` is ignored for SID, NO_DATA and lost frames: the last speech frame's is used (as
     /// the TS 26.173 reference does for `.awb` files; a SID's mode indication is not used).
     ///

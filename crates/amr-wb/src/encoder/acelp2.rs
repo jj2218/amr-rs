@@ -39,7 +39,7 @@ fn corr_hx(h: &[i16; L_SUBFR], x: &[i16; L_SUBFR]) -> [i32; L_SUBFR] {
     if e(x) as i128 * e(h) as i128 <= B * B {
         let mut xp = [0i16; 2 * L_SUBFR];
         xp[..L_SUBFR].copy_from_slice(x);
-        return std::array::from_fn(|i| {
+        return core::array::from_fn(|i| {
             let w: &[i16; L_SUBFR] = xp[i..i + L_SUBFR].try_into().unwrap();
             let mut s = 0i32;
             for j in 0..L_SUBFR {
@@ -48,7 +48,7 @@ fn corr_hx(h: &[i16; L_SUBFR], x: &[i16; L_SUBFR]) -> [i32; L_SUBFR] {
             1 + (s << 1)
         });
     }
-    std::array::from_fn(|i| {
+    core::array::from_fn(|i| {
         let mut l = 1i32;
         for j in i..L_SUBFR {
             l = l_mac(l, x[j], h[j - i]);
@@ -115,8 +115,8 @@ pub(crate) fn acelp_2t64_fx_portable(
         cor_h2::<false>(hp, &mut rrixix, &mut rrixiy);
     }
     // the odd positions' sign and its inverse (vec) contiguous: rows of 32 lanes
-    let sy: [i16; NB_POS2] = std::array::from_fn(|n| sign[2 * n + 1]);
-    let vy: [i16; NB_POS2] = std::array::from_fn(|n| vec[2 * n + 1]);
+    let sy: [i16; NB_POS2] = core::array::from_fn(|n| sign[2 * n + 1]);
+    let vy: [i16; NB_POS2] = core::array::from_fn(|n| vec[2 * n + 1]);
     for (n, row) in rrixiy.as_chunks_mut::<NB_POS2>().0.iter_mut().enumerate() {
         let psign = if sign[2 * n] < 0 { &vy } else { &sy };
         for (r, &s) in row.iter_mut().zip(psign) {
@@ -244,7 +244,7 @@ fn search_2t(
     rrixix: &[[i16; NB_POS2]; 2],
     rrixiy: &[i16; MSIZE2],
 ) -> Option<(usize, usize)> {
-    let dn1: [i16; NB_POS2] = std::array::from_fn(|n| dn[2 * n + 1]);
+    let dn1: [i16; NB_POS2] = core::array::from_fn(|n| dn[2 * n + 1]);
     let (mut bsq, mut bal, mut bx) = ([-1i32; NB_POS2], [1i32; NB_POS2], [0usize; NB_POS2]);
     for n0 in 0..NB_POS2 {
         let ps1 = dn[2 * n0];

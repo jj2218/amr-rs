@@ -5,7 +5,7 @@
 #![allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
 
 use crate::cnst::{CodecMode, L_FRAME};
-use crate::testutil::{N, Rng};
+use crate::testutil::{N, Rng, Synth};
 use std::ffi::c_void;
 
 pub(crate) type CFlag = i32;
@@ -64,7 +64,7 @@ pub(crate) mod refc {
 /// reach the saturation and DTX paths the 3GPP vectors don't. (opencore wraps on many of them.)
 pub(crate) mod whole {
     use super::*;
-    use crate::cnst::L_FRAME;
+    use crate::cnst::{L_FRAME, L_SUBFR};
     use crate::encoder::{Dtx, Encoder};
 
     /// Signal generator: per segment a random mix of tone, noise, silence and clipping.
@@ -114,17 +114,36 @@ pub(crate) mod whole {
         }
     }
 
-    pub(crate) fn run(seed: u64, dtx: bool, frames: usize) {
+    pub(crate) fn run(seed: u64, dtx: Dtx, frames: usize) {
         let mut sig = Gen::new(seed);
         let mut g = Rng::new(seed ^ 0xabcdef);
-        let mut rust = Encoder::new(if dtx { Dtx::Vad1 } else { Dtx::Off });
-        let mut c = ref26073_sys::Encoder::new(dtx);
         let mut mode = mode_of(&mut g);
-        for f in 0..frames {
+        let next = |_| {
             if g.u64().is_multiple_of(16) {
                 mode = mode_of(&mut g);
             }
-            let pcm = sig.frame();
+            (mode, sig.frame())
+        };
+        if let Err(e) = compare(dtx, frames, next) {
+            panic!("seed {seed} {e}");
+        }
+    }
+
+    /// `frames` frames of `next` (the frame's index → its mode and samples) through both
+    /// encoders; the first difference.
+    fn compare(
+        dtx: Dtx,
+        frames: usize,
+        mut next: impl FnMut(usize) -> (CodecMode, [i16; L_FRAME]),
+    ) -> Result<(), String> {
+        let mut rust = Encoder::new(dtx);
+        let mut c = ref26073_sys::Encoder::new(match dtx {
+            Dtx::Off => ref26073_sys::Dtx::Off,
+            Dtx::Vad1 => ref26073_sys::Dtx::Vad1,
+            Dtx::Vad2 => ref26073_sys::Dtx::Vad2,
+        });
+        for f in 0..frames {
+            let (mode, pcm) = next(f);
             assert!(
                 pcm.iter().any(|&s| s != 0x0008),
                 "a homing frame: coder.c would reset"
@@ -137,22 +156,87 @@ pub(crate) mod whole {
                 crate::RxFrameType::SidUpdate => 2,
                 _ => 3,
             };
-            assert_eq!(
-                tx, c_tx,
-                "seed {seed} dtx {dtx} frame {f} {mode:?}: tx type"
-            );
-            assert_eq!(
-                r.bits, c_bits,
-                "seed {seed} dtx {dtx} frame {f} {mode:?}: bits"
-            );
+            if (tx, r.bits) != (c_tx, c_bits) {
+                return Err(format!(
+                    "{dtx:?} frame {f} {mode:?}: tx type {tx}, C {c_tx}"
+                ));
+            }
         }
+        Ok(())
+    }
+
+    /// Synthetic signals (`Synth`) held for 10 to 60 frames, mostly at one mode, a quarter of
+    /// them with noise added, silence between some: DTX off and with either VAD.
+    /// `NB_STRESS_STREAMS=<n>`: the streams per DTX setting (default 40, of `NB_STRESS_FRAMES`
+    /// frames), from seed `NB_STRESS_SEED`.
+    #[test]
+    fn encoder_matches_ref_on_synthetic_signals() {
+        use crate::testutil::env;
+        let (first, frames) = (env("NB_STRESS_SEED", 1000), env("NB_STRESS_FRAMES", 300));
+        let mut failing = Vec::new();
+        for seed in first..first + env("NB_STRESS_STREAMS", 40) {
+            for dtx in [Dtx::Off, Dtx::Vad1, Dtx::Vad2] {
+                let mut g = Rng::new(seed);
+                let (mut class, mut left, mut noise) = (Synth::Dc(0), 0, 0);
+                let (mut mode, mut log) = (CodecMode::MR475, String::new());
+                let r = compare(dtx, frames as usize, |f| {
+                    if left == 0 {
+                        left = 10 + g.below(frames / 6);
+                        mode = mode_of(&mut g);
+                        class = if g.chance(10) {
+                            Synth::Dc(0)
+                        } else {
+                            Synth::pick(&mut g, L_SUBFR)
+                        };
+                        noise = if g.chance(25) { 1 << g.below(12) } else { 0 };
+                        log = format!("from {f}: {class:?} + {noise}");
+                    }
+                    left -= 1;
+                    if g.chance(1) {
+                        mode = mode_of(&mut g);
+                    }
+                    let pcm = std::array::from_fn(|i| {
+                        let v = class.at(&mut g, f * L_FRAME + i);
+                        let n = g.below(2 * noise + 1) as i32 - noise as i32;
+                        (v as i32 + n).clamp(-32768, 32767) as i16
+                    });
+                    (mode, pcm)
+                });
+                if let Err(e) = r {
+                    failing.push(format!("seed {seed} {e}; {log}"));
+                }
+            }
+        }
+        assert!(failing.is_empty(), "{failing:#?}");
+    }
+
+    /// One synthetic signal from a fresh encoder, 40 frames at one mode: steady sounds change the
+    /// output in their first frames or never (defects 14-16). `NB_STRESS_STARTS=<n>`: the
+    /// signals (default 100), from seed `NB_STRESS_SEED`.
+    #[test]
+    fn encoder_matches_ref_from_a_fresh_start() {
+        use crate::testutil::env;
+        let first = env("NB_STRESS_SEED", 1000);
+        let mut failing = Vec::new();
+        for seed in first..first + env("NB_STRESS_STARTS", 100) {
+            let mut g = Rng::new(seed);
+            let (mode, class) = (mode_of(&mut g), Synth::pick(&mut g, L_SUBFR));
+            let r = compare(Dtx::Off, 40, |f| {
+                let pcm = std::array::from_fn(|i| class.at(&mut g, f * L_FRAME + i));
+                (mode, pcm)
+            });
+            if let Err(e) = r {
+                failing.push(format!("seed {seed} {e}; {class:?}"));
+            }
+        }
+        assert!(failing.is_empty(), "{} {failing:#?}", failing.len());
     }
 
     /// Every speech mode from a fresh encoder on `frames` frames of `x(n)` (n: the sample's index).
     fn run_signal(name: &str, frames: usize, x: impl Fn(usize) -> i16) {
         for &mode in &CodecMode::ALL[..8] {
             let mut rust = Encoder::new(Dtx::Off);
-            let mut c = ref26073_sys::Encoder::new(false);
+            let mut c = ref26073_sys::Encoder::new(ref26073_sys::Dtx::Off);
             for f in 0..frames {
                 let pcm: [i16; L_FRAME] = std::array::from_fn(|i| x(f * L_FRAME + i));
                 let (_, c_bits) = c.encode(mode as i32, &pcm);
@@ -222,14 +306,21 @@ pub(crate) mod whole {
     #[test]
     pub(crate) fn encoder_matches_ref_without_dtx() {
         for seed in 0..40 {
-            run(seed, false, 500);
+            run(seed, Dtx::Off, 500);
         }
     }
 
     #[test]
     pub(crate) fn encoder_matches_ref_with_dtx() {
         for seed in 100..140 {
-            run(seed, true, 500);
+            run(seed, Dtx::Vad1, 500);
+        }
+    }
+
+    #[test]
+    pub(crate) fn encoder_matches_ref_with_dtx_vad2() {
+        for seed in 200..240 {
+            run(seed, Dtx::Vad2, 500);
         }
     }
 }

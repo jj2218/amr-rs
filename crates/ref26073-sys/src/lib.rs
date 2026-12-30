@@ -1,5 +1,6 @@
-//! The 3GPP TS 26.073 AMR-NB reference C code (VAD option 1), the unit-test oracle: every
-//! symbol it defines is prefixed `ref_` (see build.rs). Every function the tests call is declared
+//! The 3GPP TS 26.073 AMR-NB reference C code, the unit-test oracle: every symbol it defines is
+//! prefixed `ref_` (built with VAD option 1) or `ref2_` (a second copy with option 2: the
+//! encoder's entry points only; see build.rs). Every function the tests call is declared
 //! here, once, with the reference signature (`Word16 = i16`, `Word32 = i32`, `Flag = i32`,
 //! `enum Mode` = `i32`, a state struct = `c_void`: callers `.cast()` their `#[repr(C)]` mirror).
 //!
@@ -121,28 +122,46 @@ impl Drop for Decoder {
     }
 }
 
+/// Discontinuous transmission of [`Encoder`], with the VAD option of its build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dtx {
+    Off,
+    Vad1,
+    Vad2,
+}
+
 /// The reference encoder (`Speech_Encode_Frame` + `sid_sync`) as `coder.c` drives it: the TX
 /// frame type beside the bits. No homing: callers stop at a homing frame. Each call holds
 /// [`lock`].
 pub struct Encoder {
     st: *mut c_void,
     sid: *mut c_void,
+    vad2: bool,
 }
 
 impl Encoder {
-    pub fn new(dtx: bool) -> Self {
+    pub fn new(dtx: Dtx) -> Self {
         let (mut st, mut sid) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let vad2 = dtx == Dtx::Vad2;
+        let init = if vad2 {
+            ref2_Speech_Encode_Frame_init
+        } else {
+            ref_Speech_Encode_Frame_init
+        };
         let _l = lock();
         // SAFETY: each init writes a freshly allocated state.
         let e = unsafe {
-            ref_Speech_Encode_Frame_init(&mut st, i32::from(dtx), c"encoder".as_ptr().cast())
-                | ref_sid_sync_init(&mut sid)
+            init(
+                &mut st,
+                i32::from(dtx != Dtx::Off),
+                c"encoder".as_ptr().cast(),
+            ) | ref_sid_sync_init(&mut sid)
         };
         assert!(
             e == 0 && !st.is_null() && !sid.is_null(),
             "encoder init: {e}"
         );
-        Self { st, sid }
+        Self { st, sid, vad2 }
     }
 
     /// Encodes one frame at `mode` (`enum Mode`, 0..=7): the TX type (`TX_SPEECH_GOOD` 0,
@@ -151,10 +170,16 @@ impl Encoder {
         let mut pcm = *speech; // the C overwrites its input
         let mut serial = [0i16; SERIAL];
         let (mut used, mut tx) = (0, 0);
+        let encode = if self.vad2 {
+            ref2_Speech_Encode_Frame
+        } else {
+            ref_Speech_Encode_Frame
+        };
         let _l = lock();
-        // SAFETY: `pcm` holds one frame, `serial` the largest frame's bits, the states are live.
+        // SAFETY: `pcm` holds one frame, `serial` the largest frame's bits, the states are live
+        // and `st` came from the same build's init.
         unsafe {
-            ref_Speech_Encode_Frame(
+            encode(
                 self.st,
                 mode,
                 pcm.as_mut_ptr(),
@@ -169,10 +194,15 @@ impl Encoder {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
+        let exit = if self.vad2 {
+            ref2_Speech_Encode_Frame_exit
+        } else {
+            ref_Speech_Encode_Frame_exit
+        };
         let _l = lock();
-        // SAFETY: the states came from the inits and are freed once.
+        // SAFETY: the states came from the inits (`st` from the same build's) and are freed once.
         unsafe {
-            ref_Speech_Encode_Frame_exit(&mut self.st);
+            exit(&mut self.st);
             ref_sid_sync_exit(&mut self.sid);
         }
     }
@@ -667,6 +697,15 @@ unsafe extern "C" {
     ) -> i32;
     pub fn ref_Speech_Encode_Frame_exit(st: *mut *mut c_void);
     pub fn ref_Speech_Encode_Frame_init(st: *mut *mut c_void, dtx: i32, id: *const u8) -> i32;
+    pub fn ref2_Speech_Encode_Frame(
+        st: *mut c_void,
+        mode: i32,
+        speech: *mut i16,
+        serial: *mut i16,
+        used_mode: *mut i32,
+    ) -> i32;
+    pub fn ref2_Speech_Encode_Frame_exit(st: *mut *mut c_void);
+    pub fn ref2_Speech_Encode_Frame_init(st: *mut *mut c_void, dtx: i32, id: *const u8) -> i32;
 
     // sqrt_l.c
     pub fn ref_sqrt_l_exp(x: i32, e: *mut i16) -> i32;

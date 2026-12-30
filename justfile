@@ -13,30 +13,35 @@ rules:
 
 # The published codec crates present in this checkout (scripts/lib.sh), as `-p` arguments:
 # recipe bodies stay the same in every product (a product's justfile copies them; doctor
-# compares them). FEATURED: those with cargo features (a `--no-default-features` pass).
+# compares them). FEATURED: those with cargo features (a `--no-default-features` pass); NO_STD:
+# those that build without std.
 export CODECS := `bash -c '. scripts/lib.sh && codecs | p_args'`
 export FEATURED := `bash -c '. scripts/lib.sh && featured | p_args'`
+export NO_STD := `bash -c '. scripts/lib.sh && no_std | p_args'`
 
 # Format check: the workspace and each fuzz workspace
 fmt-check:
     cargo fmt --all --check
     for m in fuzz/*/Cargo.toml; do cargo fmt --manifest-path "$m" --check || exit 1; done
 
-# Clippy on every target and configuration (the oracles' tests included), fuzz targets, docs
+# Clippy on every target and configuration (the oracles' tests included), fuzz targets, docs; the stage timers' benches compile
 lint: oracles msrv lint-lib
     RUSTFLAGS="--cfg oracle" cargo clippy --workspace --all-targets --locked -- -D warnings
     RUSTFLAGS="--cfg oracle --cfg portable" CARGO_TARGET_DIR=target/portable cargo clippy $CODECS --all-targets --locked -- -D warnings
     [ -z "$FEATURED" ] || RUSTFLAGS="--cfg oracle" CARGO_TARGET_DIR=target/nofeat cargo clippy $FEATURED --no-default-features --all-targets --locked -- -D warnings
+    RUSTFLAGS="--cfg codec_stages --cap-lints allow" CARGO_TARGET_DIR=target/stages cargo check -q $CODECS --bench codec --locked
     for m in fuzz/*/Cargo.toml; do cargo clippy --manifest-path "$m" --locked -- -D warnings || exit 1; done
 
 # The oracle-free half of lint (what product CI runs): the libraries' clippy with runtime
-# dispatch, portable, without features and on aarch64; docs
+# dispatch, portable, without features and on aarch64; the `no_std` ones built for two targets
+# without std; docs
 lint-lib:
     cargo clippy -q $CODECS --lib --locked -- -D warnings
     RUSTFLAGS="--cfg portable" CARGO_TARGET_DIR=target/portable cargo clippy -q $CODECS --lib --locked -- -D warnings
     RUSTFLAGS="--cfg portable --cfg no_intrinsics" CARGO_TARGET_DIR=target/noint cargo clippy -q $CODECS --lib --locked -- -D warnings
     [ -z "$FEATURED" ] || CARGO_TARGET_DIR=target/nofeat cargo clippy -q $FEATURED --lib --no-default-features --locked -- -D warnings
     cargo clippy -q $CODECS --lib --locked --target aarch64-unknown-linux-gnu -- -D warnings
+    [ -z "$NO_STD" ] || RUSTFLAGS="-D warnings" CARGO_TARGET_DIR=target/nostd cargo build -q $NO_STD --lib --no-default-features --locked --target thumbv7em-none-eabihf --target x86_64-unknown-none
     RUSTDOCFLAGS="-D warnings" cargo doc -q $CODECS --no-deps --locked
 
 # The library builds with its minimum supported Rust (`rust-version` in Cargo.toml; installs it)
@@ -46,6 +51,7 @@ msrv:
     v=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
     rustup toolchain install "$v" --profile minimal --no-self-update >/dev/null 2>&1
     CARGO_TARGET_DIR=target/msrv cargo "+$v" check -q $CODECS --lib --locked
+    [ -z "$FEATURED" ] || CARGO_TARGET_DIR=target/msrv cargo "+$v" check -q $FEATURED --lib --no-default-features --locked
     echo "msrv: $(sed "s/-p //g" <<<"$CODECS")build with Rust $v"
 
 # scripts/test.sh: the default build (runtime AVX2 dispatch; AMR-NB, LC3: baseline SSE2 kernels),
@@ -98,7 +104,7 @@ perf: oracles
 profile: oracles
     @bash scripts/profile.sh
 
-# Fuzz one target, a product's (fuzz/<product>/) or all (nightly + cargo-fuzz, installed on first use), each codec vs its C oracle: AMR (nb_*, wb_*) the rfc4867 readers, the decoder and the encoder vs the 3GPP reference C; lc3_decode_vs_c, lc3_encode_vs_c: the LC3 decoder and encoder vs liblc3; lc3_api: any configuration, PCM and bytes, no panic; vorbis_encode_vs_c: the Vorbis encoder vs aoTuV; vorbis_encode_api: any f32 and configuration, no panic, lewton decodes; lsr_vs_c: sample-rate vs strict libsamplerate (process and callback APIs); lsr_api: any call sequence, a panicking callback, no panic
+# Fuzz one target, a product's (fuzz/<product>/) or all (nightly + cargo-fuzz, installed on first use), each codec vs its C oracle: AMR (nb_*, wb_*) the rfc4867 readers, the decoder and the encoder vs the 3GPP reference C, *_api: raw bits, PCM and synthetic signals, garbage files, no panic; lc3_decode_vs_c, lc3_encode_vs_c: the LC3 decoder and encoder vs liblc3; lc3_api: any configuration, PCM and bytes, no panic; vorbis_encode_vs_c: the Vorbis encoder vs aoTuV; vorbis_encode_api: any f32 and configuration, no panic, lewton decodes; lsr_vs_c: sample-rate vs strict libsamplerate (process and callback APIs); lsr_api: any call sequence, a panicking callback, no panic
 [positional-arguments]
 fuzz target="all" seconds="60": oracles
     @bash scripts/fuzz.sh "$1" "$2"

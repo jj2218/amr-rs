@@ -9,7 +9,8 @@
 mod common;
 
 use amr_wb::{Decoder, L_FRAME, RxFrameType};
-use common::stress::{Mix, Rng, pool, stream};
+use common::stress::{Mix, Rng, encoded, pool, stream};
+use common::testutil::env;
 use common::{Frame, cases};
 
 /// Decodes `frames` with both decoders; the first differing frame, if any.
@@ -29,12 +30,32 @@ pub fn first_divergence(frames: &[Frame]) -> Option<usize> {
     None
 }
 
+/// Runs `n` streams of one class (`make`: a seed's frames); how many differ.
+fn class(name: &str, n: u64, make: impl Fn(u64) -> Vec<Frame>) -> usize {
+    let mut bad = Vec::new();
+    for seed in 1..=n {
+        let frames = make(seed);
+        if let Some(at) = first_divergence(&frames) {
+            let ctx: Vec<String> = frames[at.saturating_sub(2)..=at]
+                .iter()
+                .map(|f| format!("{:?}/{:?}", f.frame_type, f.mode))
+                .collect();
+            bad.push(format!("seed {seed}: frame {at} ({})", ctx.join(", ")));
+        }
+    }
+    println!(
+        "conform: amr-wb vs ref26173, {name}: {}/{n} streams bit-exact",
+        n as usize - bad.len()
+    );
+    for b in bad.iter().take(3) {
+        println!("conform:   differs: {b}");
+    }
+    bad.len()
+}
+
 #[test]
 fn stress_streams_match_reference() {
-    let n: u64 = std::env::var("WB_STRESS_STREAMS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(40);
+    let n = env("WB_STRESS_STREAMS", 40);
     let pool = pool();
     let mut failing = 0;
     for k in 0..8u64 {
@@ -43,30 +64,19 @@ fn stress_streams_match_reference() {
             dtx: k & 2 != 0,
             random_bits: k & 4 != 0,
         };
-        let mut bad = Vec::new();
-        for seed in 1..=n {
-            let frames = stream(&mut Rng::new(seed * 8 + k), &pool, 120, mix);
-            if let Some(at) = first_divergence(&frames) {
-                let ctx: Vec<String> = frames[at.saturating_sub(2)..=at]
-                    .iter()
-                    .map(|f| format!("{:?}/{:?}", f.frame_type, f.mode))
-                    .collect();
-                bad.push(format!(
-                    "seed {}: frame {at} ({})",
-                    seed * 8 + k,
-                    ctx.join(", ")
-                ));
-            }
-        }
-        println!(
-            "conform: amr-wb vs ref26173, {mix:?}: {}/{n} streams bit-exact",
-            n as usize - bad.len()
-        );
-        for b in bad.iter().take(3) {
-            println!("conform:   differs: {b}");
-        }
-        failing += bad.len();
+        failing += class(&format!("{mix:?}"), n, |seed| {
+            stream(&mut Rng::new(seed * 8 + k), &pool, 120, mix)
+        });
     }
+    assert_eq!(failing, 0, "streams differ from the reference");
+}
+
+#[test]
+fn encoded_synthetic_signals_match_reference() {
+    let n = env("WB_STRESS_STREAMS", 40);
+    let failing = class("encoded synthetic signals", n, |seed| {
+        encoded(&mut Rng::new(seed), 300)
+    });
     assert_eq!(failing, 0, "streams differ from the reference");
 }
 
