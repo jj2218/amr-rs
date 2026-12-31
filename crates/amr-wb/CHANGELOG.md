@@ -3,6 +3,15 @@
 One section per release, newest first. The release commit in the repository carries the
 section of each crate it releases.
 
+## 0.4.6 (2026-12-31)
+The output is unchanged, bit for bit.
+
+Added
+- `rfc4867::read_frames` and `write_frames`: frames without the `.awb` file's magic, as 3GP and
+  MP4 samples carry them; `rfc4867::frame_len`: a frame's size from its header octet.
+- `Decoder::decode_frame`: decodes an `rfc4867::Frame`.
+- README: what is known about patents on AMR-WB.
+
 ## 0.4.5 (2026-12-30)
 The output is unchanged, bit for bit, and with the default features so is the speed.
 

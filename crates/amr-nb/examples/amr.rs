@@ -57,7 +57,7 @@ fn decode(input: &str, output: &str) -> Result<usize, Box<dyn Error>> {
     for frame in rfc4867::read_storage(&file)? {
         let mut pcm = [0i16; L_FRAME];
         match frame {
-            Ok(f) => dec.decode(f.frame_type, f.mode, &f.bits, &mut pcm),
+            Ok(f) => dec.decode_frame(&f, &mut pcm),
             // A frame of another codec (types 9..=11): conceal it, keep the timing.
             Err(rfc4867::Error::UnsupportedFrameType(_)) => {
                 let bits = [0; MAX_SERIAL_SIZE];

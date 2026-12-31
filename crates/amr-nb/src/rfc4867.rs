@@ -15,7 +15,7 @@
 //! let mut pcm = [0i16; L_FRAME];
 //! for f in rfc4867::read_storage(&file)? {
 //!     let f = f?; // frames before a bad one are still delivered
-//!     dec.decode(f.frame_type, f.mode, &f.bits, &mut pcm);
+//!     dec.decode_frame(&f, &mut pcm);
 //! }
 //! # Ok::<(), rfc4867::Error>(())
 //! ```
@@ -32,7 +32,7 @@ const FT_NO_DATA: u8 = 15;
 /// CMR value for "no mode request".
 const CMR_NONE: u32 = 15;
 
-/// One frame in the decoder's terms: the arguments of [`crate::Decoder::decode`].
+/// One frame in the decoder's terms: what [`crate::Decoder::decode_frame`] takes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Frame {
     /// Receive type. Reading yields `SpeechGood`/`SpeechBad`, `SidFirst`/`SidUpdate`/`SidBad`
@@ -111,7 +111,7 @@ impl core::error::Error for Error {}
 /// let mut pcm = [0i16; L_FRAME];
 /// for frame in rfc4867::read_storage(&file)? {
 ///     match frame {
-///         Ok(f) => dec.decode(f.frame_type, f.mode, &f.bits, &mut pcm),
+///         Ok(f) => dec.decode_frame(&f, &mut pcm),
 ///         // Another codec's frame: conceal it like a lost one, keeping the timing.
 ///         Err(rfc4867::Error::UnsupportedFrameType(_)) => {
 ///             dec.decode(RxFrameType::NoData, Mode::MR475, &[0; MAX_SERIAL_SIZE], &mut pcm)
@@ -123,9 +123,33 @@ impl core::error::Error for Error {}
 /// ```
 pub fn read_storage(data: &[u8]) -> Result<impl Iterator<Item = Result<Frame, Error>> + '_, Error> {
     let body = data.strip_prefix(STORAGE_MAGIC).ok_or(Error::BadMagic)?;
-    let mut r = BitReader { data: body, pos: 0 };
+    Ok(read_frames(body))
+}
+
+/// Reads the frames of a `.amr` file without its magic: one header octet + padded frame each, as
+/// a 3GP or MP4 sample carries them (one or several; empty data holds none). A frame of another
+/// codec (types 9..=11) is an error, and reading goes on after it; a truncated frame or a frame of
+/// unknown size (types 12..=14) ends the iterator with its error. For a single frame take the
+/// first item: what follows the frame is not looked at.
+///
+/// ```
+/// use amr_nb::{Decoder, Dtx, Encoder, L_FRAME, Mode, rfc4867};
+///
+/// let frame = Encoder::new(Dtx::Off).encode(Mode::MR122, &[0; L_FRAME]);
+/// let sample = rfc4867::write_frames(&[frame])?;
+/// assert_eq!(rfc4867::frame_len(sample[0]), Some(sample.len()));
+///
+/// let mut dec = Decoder::new();
+/// let mut pcm = [0i16; L_FRAME];
+/// for frame in rfc4867::read_frames(&sample) {
+///     dec.decode_frame(&frame?, &mut pcm);
+/// }
+/// # Ok::<(), rfc4867::Error>(())
+/// ```
+pub fn read_frames(data: &[u8]) -> impl Iterator<Item = Result<Frame, Error>> + '_ {
+    let mut r = BitReader { data, pos: 0 };
     let mut done = false;
-    Ok(core::iter::from_fn(move || {
+    core::iter::from_fn(move || {
         if done || r.remaining() == 0 {
             return None;
         }
@@ -143,7 +167,7 @@ pub fn read_storage(data: &[u8]) -> Result<impl Iterator<Item = Result<Frame, Er
         r.align();
         done = matches!(res, Err(Error::Truncated)) || frame_bits(ft).is_none();
         Some(res)
-    }))
+    })
 }
 
 /// Writes a single-channel `.amr` file.
@@ -152,8 +176,22 @@ pub fn read_storage(data: &[u8]) -> Result<impl Iterator<Item = Result<Frame, Er
 ///
 /// [`Error::NotPackable`] for an `Onset` or `SpeechDegraded` frame.
 pub fn write_storage(frames: &[Frame]) -> Result<Vec<u8>, Error> {
+    write_after(STORAGE_MAGIC, frames)
+}
+
+/// Writes frames as a `.amr` file without its magic, for a container or protocol of its own:
+/// what [`read_frames`] reads.
+///
+/// # Errors
+///
+/// [`Error::NotPackable`] for an `Onset` or `SpeechDegraded` frame.
+pub fn write_frames(frames: &[Frame]) -> Result<Vec<u8>, Error> {
+    write_after(&[], frames)
+}
+
+fn write_after(start: &[u8], frames: &[Frame]) -> Result<Vec<u8>, Error> {
     let mut w = BitWriter::default();
-    w.out.extend_from_slice(STORAGE_MAGIC);
+    w.out.extend_from_slice(start);
     for f in frames {
         let (ft, q) = frame_header(f)?;
         w.put(u32::from(ft) << 3 | u32::from(q) << 2, 8);
@@ -161,6 +199,13 @@ pub fn write_storage(frames: &[Frame]) -> Result<Vec<u8>, Error> {
         w.align();
     }
     Ok(w.out)
+}
+
+/// The octets a stored frame takes, its header octet `header` included ([`read_frames`]'s
+/// format), to find frames without reading them. `None`: a frame type of unknown size (12..=14).
+#[must_use]
+pub fn frame_len(header: u8) -> Option<usize> {
+    frame_bits(header >> 3 & 15).map(|n| 1 + n.div_ceil(8))
 }
 
 /// Reads one RTP payload: the codec mode request (`None` = no request; invalid values are
@@ -617,6 +662,41 @@ mod tests {
         assert_eq!(got, [Ok(a), Err(Error::Truncated)]);
     }
 
+    /// `read_frames`/`write_frames` are the file without its magic; `frame_len` is what each
+    /// frame takes there, for every header octet.
+    #[test]
+    fn frames_without_the_magic() {
+        let mut g = Rng::new(3267);
+        let frames = all_kinds(&mut g);
+        let bare = write_frames(&frames).unwrap();
+        assert_eq!(write_storage(&frames).unwrap()[STORAGE_MAGIC.len()..], bare);
+        let mut rest = bare.as_slice();
+        for f in &frames {
+            // The first item is the frame at the start, whatever follows.
+            assert_eq!(read_frames(rest).next(), Some(Ok(as_written(f))));
+            rest = &rest[frame_len(rest[0]).unwrap()..];
+        }
+        assert!(rest.is_empty());
+        assert_eq!(read_frames(&[]).next(), None);
+        for h in 0..=255u8 {
+            let data = [&[h][..], &[0; 64]].concat();
+            let Some(n) = frame_len(h) else {
+                let ft = h >> 3 & 15;
+                let got: Vec<_> = read_frames(&data).collect();
+                assert_eq!(got, [Err(Error::UnsupportedFrameType(ft))], "{h:#x}");
+                continue;
+            };
+            assert_eq!(read_frames(&data[..n]).count(), 1, "{h:#x}");
+            assert_ne!(read_frames(&data[..n]).next(), Some(Err(Error::Truncated)));
+            if n > 1 {
+                assert_eq!(
+                    read_frames(&data[..n - 1]).next(),
+                    Some(Err(Error::Truncated))
+                );
+            }
+        }
+    }
+
     #[test]
     fn errors() {
         let mut g = Rng::new(2);
@@ -762,7 +842,7 @@ mod vs_c {
         for (i, (packed, f)) in frames.iter().zip(&ours).enumerate() {
             let (mut c, mut r) = ([0i16; 160], [0i16; 160]);
             c_dec.decode(packed, &mut c);
-            dec.decode(f.frame_type, f.mode, &f.bits, &mut r);
+            dec.decode_frame(f, &mut r);
             assert_eq!(r, c, "frame {i}: {:?} {:?}", f.frame_type, f.mode);
         }
         frames.len()

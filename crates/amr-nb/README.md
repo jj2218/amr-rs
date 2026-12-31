@@ -22,11 +22,14 @@ fn main() -> Result<(), rfc4867::Error> {
     let mut out = [0i16; L_FRAME];
     for frame in rfc4867::read_storage(&amr)? {
         let f = frame?; // examples/amr.rs conceals other codecs' frames instead
-        dec.decode(f.frame_type, f.mode, &f.bits, &mut out);
+        dec.decode_frame(&f, &mut out);
     }
     Ok(())
 }
 ```
+
+Frames without a file around them (a 3GP or MP4 sample, a protocol of your own):
+`rfc4867::read_frames` and `write_frames`; `frame_len` gives a frame's size from its first octet.
 
 A command-line example converts raw PCM to `.amr` and back:
 `cargo run --release --example amr -- encode speech.raw speech.amr 12.2`.

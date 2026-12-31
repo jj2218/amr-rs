@@ -58,7 +58,7 @@ fn decode(input: &str, output: &str) -> Result<usize, Box<dyn Error>> {
     for frame in rfc4867::read_storage(&file)? {
         let f = frame?; // truncated or a reserved frame type: the stream ends
         let mut pcm = [0i16; L_FRAME];
-        dec.decode(f.frame_type, f.mode, &f.bits, &mut pcm);
+        dec.decode_frame(&f, &mut pcm);
         out.extend(pcm.iter().flat_map(|s| s.to_le_bytes()));
         n += 1;
     }

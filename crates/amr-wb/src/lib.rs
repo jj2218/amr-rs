@@ -39,7 +39,7 @@
 //! for frame in rfc4867::read_storage(&file)? {
 //!     let f = frame?;
 //!     let mut samples = [0i16; L_FRAME];
-//!     dec.decode(f.frame_type, f.mode, &f.bits, &mut samples);
+//!     dec.decode_frame(&f, &mut samples);
 //!     out.extend_from_slice(&samples);
 //! }
 //! assert_eq!(out.len(), pcm.len());

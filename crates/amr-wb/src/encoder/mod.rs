@@ -97,7 +97,7 @@ pub enum Dtx {
 /// let f = enc.encode(Mode::MD1265, &tone);
 /// assert_eq!(f.frame_type, RxFrameType::SpeechGood);
 /// let mut out = [0i16; L_FRAME];
-/// dec.decode(f.frame_type, f.mode, &f.bits, &mut out);
+/// dec.decode_frame(&f, &mut out);
 /// // silence: after the VAD's hangover, comfort noise (SID) and NO_DATA frames
 /// let types: Vec<_> =
 ///     (0..30).map(|_| enc.encode(Mode::MD1265, &[0; L_FRAME]).frame_type).collect();

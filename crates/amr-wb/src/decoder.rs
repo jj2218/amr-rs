@@ -605,6 +605,12 @@ impl Decoder {
         *self = Self::new();
     }
 
+    /// Decodes one frame as [`crate::rfc4867`] reads it or the encoder gives it:
+    /// [`Decoder::decode`] with its three fields.
+    pub fn decode_frame(&mut self, frame: &crate::rfc4867::Frame, out: &mut [i16; L_FRAME]) {
+        self.decode(frame.frame_type, frame.mode, &frame.bits, out);
+    }
+
     /// Decodes one frame. `bits` holds the frame's serial bits, one per element (0 or 1), in
     /// TS 26.173 parameter order: `mode.bits()` of them for speech frames, [`SID_BITS`] for
     /// SID frames. [`RxFrameType::NoData`] and [`RxFrameType::SpeechLost`] frames carry none:

@@ -22,11 +22,14 @@ fn main() -> Result<(), rfc4867::Error> {
     let mut pcm = [0i16; L_FRAME]; // 20 ms at 16 kHz
     for frame in rfc4867::read_storage(&awb)? {
         let f = frame?; // frames before a damaged one are still delivered
-        dec.decode(f.frame_type, f.mode, &f.bits, &mut pcm);
+        dec.decode_frame(&f, &mut pcm);
     }
     Ok(())
 }
 ```
+
+Frames without a file around them (a 3GP or MP4 sample, a protocol of your own):
+`rfc4867::read_frames` and `write_frames`; `frame_len` gives a frame's size from its first octet.
 
 A command-line example converts raw 16 kHz PCM to `.awb` and back:
 `cargo run --release --example awb -- encode speech.raw speech.awb 12.65`.
@@ -75,6 +78,16 @@ Integer arithmetic only: the same output on every target (tested: x86-64, aarch6
 `no_std` (with `alloc`) without the default feature `std`: `default-features = false`, the output
 the same. `std` only adds the run-time AVX2 detection on x86-64; without it, AVX2 is used where
 the build enables it (`-C target-feature=+avx2`).
+
+## Patents
+As far as our search went (November 2026: the patent pool's list and the declarations at ETSI and
+ITU, status from Google Patents), the patents on the AMR-WB codec itself have expired in the US and
+in Europe, the last in August 2022. One found is still in force: Nokia's "AMR-WB DTX
+synchronization" (US 8090588, to November 2030; EP 2201565, to August 2028), declared for a change
+that TS 26.173 made in 2007 to the handling of NO_DATA frames. This crate does not implement that
+change: it is the deliberate difference described above. Some declarations give no patent
+numbers and could not be checked, nor were other countries. This crate's Apache-2.0 licence, like
+opencore-amr's, grants no rights under any third party's patents. This is not legal advice.
 
 ## License
 Apache-2.0 ([LICENSE](https://github.com/jj2218/amr-rs/blob/main/crates/amr-wb/LICENSE)).

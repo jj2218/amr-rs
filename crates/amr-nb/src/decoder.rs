@@ -825,8 +825,8 @@ impl Decoder {
         if reset {
             out.fill(EHF);
         } else {
-            // Reuse the homing check's parameters when decode_frame would parse the same.
-            self.decode_frame(frame_type, mode.into(), bits, &prm, out);
+            // Reuse the homing check's parameters when gsm_frame_decode would parse the same.
+            self.gsm_frame_decode(frame_type, mode.into(), bits, &prm, out);
         }
         if !self.homed {
             reset = is_dhf(&prm, dhf.len());
@@ -839,8 +839,14 @@ impl Decoder {
         self.homed = reset;
     }
 
+    /// Decodes one frame as [`crate::rfc4867`] reads it or the encoder gives it:
+    /// [`Decoder::decode`] with its three fields.
+    pub fn decode_frame(&mut self, frame: &crate::rfc4867::Frame, out: &mut [i16; L_FRAME]) {
+        self.decode(frame.frame_type, frame.mode, &frame.bits, out);
+    }
+
     /// `GSMFrameDecode` (opencore `sp_dec.cpp`).
-    fn decode_frame(
+    fn gsm_frame_decode(
         &mut self,
         frame_type: RxFrameType,
         mode: CodecMode,
