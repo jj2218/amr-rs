@@ -24,17 +24,14 @@ pub(crate) mod vs_ref;
 
 use alloc::boxed::Box;
 
-use crate::basic_op::{Flag, add, extract_h, l_mult, l_shl, round, sub};
+use crate::basic_op::{add, extract_h, l_mult, l_shl, round, sub};
 use crate::cnst::{
-    CodecMode, L_FRAME, L_INTERPOL, L_SUBFR, M, MAX_SERIAL_SIZE, MP1, Mode, PIT_MAX, RxFrameType,
+    CodecMode, EHF, L_FRAME, L_FRAME_BY2, L_INTERPOL, L_SUBFR, M, MAX_PRM_SIZE, MAX_SERIAL_SIZE,
+    MP1, Mode, PIT_MAX, RxFrameType, SHARPMAX, SHARPMIN,
 };
 use crate::excitation::pred_lt_3or6;
 use crate::post::filt::{residu, syn_filt, weight_ai};
 use crate::rfc4867::Frame;
-use crate::tables::{
-    BITNO_MR59, BITNO_MR67, BITNO_MR74, BITNO_MR102, BITNO_MR122, BITNO_MR475, BITNO_MR515,
-    BITNO_MR795, BITNO_MRDTX, PRMNO,
-};
 use codebook::cbsearch;
 use dtx::{DtxEncState, SidSyncState, TxFrameType, dtx_buffer, dtx_enc, sid_sync, tx_dtx_handler};
 use gain_q::{GainQuantState, Gains, gain_quant};
@@ -46,10 +43,6 @@ use vad2::{Vad2State, ltp_flag_update, vad2};
 
 const L_TOTAL: usize = 320;
 const L_NEXT: usize = 40;
-const L_FRAME_BY2: usize = 80;
-const MAX_PRM_SIZE: usize = 57;
-const SHARPMAX: i16 = 13017;
-const SHARPMIN: i16 = 0;
 /// Offsets into `old_speech` of the C's `speech`, `new_speech`, `p_window`, `p_window_12k2`.
 const SPEECH: usize = L_TOTAL - L_FRAME - L_NEXT;
 const NEW_SPEECH: usize = L_TOTAL - L_FRAME;
@@ -57,8 +50,6 @@ const P_WINDOW: usize = L_TOTAL - L_WINDOW;
 const P_WINDOW_12K2: usize = P_WINDOW - L_NEXT;
 /// Offset into `old_exc` of the C's `exc`.
 const EXC: usize = PIT_MAX + L_INTERPOL;
-/// Encoder homing frame sample value (TS 26.073 `EHF_MASK`).
-const EHF: i16 = 0x0008;
 
 const GAMMA1: [i16; M] = [
     30802, 28954, 27217, 25584, 24049, 22606, 21250, 19975, 18777, 17650,
@@ -103,7 +94,7 @@ fn pre_process(st: &mut PreProcessState, signal: &mut [i16]) {
         } else {
             l << 4
         };
-        *s = round(lt, &mut false);
+        *s = round(lt);
         (u2, u1) = (u1, lt >> 1);
     }
     ((st.y1_hi, st.y1_lo), (st.y2_hi, st.y2_lo)) = crate::post::post_pro::one_word_pairs(
@@ -143,7 +134,6 @@ struct CodAmr {
     /// `mem_err[..M]` is the error filter memory, `mem_err[M..]` the C's `error`.
     mem_err: [i16; M + L_SUBFR],
     sharp: i16,
-    overflow: Flag,
 }
 
 impl CodAmr {
@@ -174,7 +164,6 @@ impl CodAmr {
             mem_w: [0; M],
             mem_err: [0; M + L_SUBFR],
             sharp: SHARPMIN,
-            overflow: false,
         }
     }
 
@@ -284,9 +273,8 @@ fn subframe_post_proc(
     };
     *sharp = gain_pit.min(SHARPMAX);
     // Saturating like TS 26.073 `spstproc.c` (opencore wraps: wrong on full-scale input).
-    let ov = &mut false;
     let e: &mut [i16; L_SUBFR] = (&mut exc[i_subfr..i_subfr + L_SUBFR]).try_into().unwrap();
-    crate::excitation::total_exc::<true>(e, code, pitch_fac, gain_code, temp_shift);
+    crate::excitation::total_exc(e, code, pitch_fac, gain_code, temp_shift);
     syn_filt(
         aq,
         &exc[i_subfr..i_subfr + L_SUBFR],
@@ -296,10 +284,10 @@ fn subframe_post_proc(
         true,
     );
     for (j, i) in (L_SUBFR - M..L_SUBFR).enumerate() {
-        mem_err[j] = sub(speech[i_subfr + i], synth[i_subfr + i], ov);
-        let temp = extract_h(l_shl(l_mult(y1[i], gain_pit, ov), 1));
-        let k = extract_h(l_shl(l_mult(y2[i], gain_code, ov), k_shift));
-        mem_w0[j] = sub(xn[i], add(temp, k, ov), ov);
+        mem_err[j] = sub(speech[i_subfr + i], synth[i_subfr + i]);
+        let temp = extract_h(l_shl(l_mult(y1[i], gain_pit), 1));
+        let k = extract_h(l_shl(l_mult(y2[i], gain_code), k_shift));
+        mem_w0[j] = sub(xn[i], add(temp, k));
     }
 }
 
@@ -312,7 +300,6 @@ impl CodAmr {
         new_speech: &[i16; L_FRAME],
         ana: &mut [i16; MAX_PRM_SIZE],
     ) -> CodecMode {
-        let ov = &mut self.overflow;
         let mut a_t = [0i16; 4 * MP1];
         let mut aq_t = [0i16; 4 * MP1];
         let mut lsp_new = [0i16; M];
@@ -322,13 +309,13 @@ impl CodAmr {
         let mut used_mode = mode;
         let compute_sid_flag = if self.dtx {
             let vad_flag = match &mut self.vad_st {
-                Vad::One(v) => vad1(v, &self.old_speech[NEW_SPEECH - LOOKAHEAD..], ov) != 0,
+                Vad::One(v) => vad1(v, &self.old_speech[NEW_SPEECH - LOOKAHEAD..]) != 0,
                 Vad::Two(v) => {
-                    let first = vad2(&self.old_speech[NEW_SPEECH..], v, ov);
-                    vad2(&self.old_speech[NEW_SPEECH + L_FRAME_BY2..], v, ov) || first
+                    let first = vad2(&self.old_speech[NEW_SPEECH..], v);
+                    vad2(&self.old_speech[NEW_SPEECH + L_FRAME_BY2..], v) || first
                 }
             };
-            tx_dtx_handler(&mut self.dtx_enc_st, vad_flag, &mut used_mode, ov)
+            tx_dtx_handler(&mut self.dtx_enc_st, vad_flag, &mut used_mode)
         } else {
             false
         };
@@ -339,7 +326,6 @@ impl CodAmr {
             &self.old_speech[P_WINDOW..],
             &self.old_speech[P_WINDOW_12K2..],
             &mut a_t,
-            ov,
         );
         ana_pos += lsp(
             &mut self.lsp_st,
@@ -349,13 +335,11 @@ impl CodAmr {
             &mut aq_t,
             &mut lsp_new,
             &mut ana[..],
-            ov,
         );
         dtx_buffer(
             &mut self.dtx_enc_st,
             &lsp_new,
             &self.old_speech[NEW_SPEECH..],
-            ov,
         );
         let mut lsp_flag = false;
         if used_mode == CodecMode::MRDTX {
@@ -365,7 +349,6 @@ impl CodAmr {
                 &mut self.lsp_st.q_st,
                 &mut self.gain_quant_st.gc_pred_st,
                 &mut ana[ana_pos..],
-                ov,
             );
             self.old_exc[..EXC].fill(0);
             self.mem_w0 = [0; M];
@@ -408,7 +391,6 @@ impl CodAmr {
                     &mut self.ol_gain_flg,
                     sub_nr,
                     self.dtx,
-                    ov,
                 );
             }
         }
@@ -422,14 +404,13 @@ impl CodAmr {
                 &mut self.ol_gain_flg,
                 1,
                 self.dtx,
-                ov,
             );
             t_op[1] = t_op[0];
         }
         if self.dtx {
             match &mut self.vad_st {
-                Vad::One(v) => vad_pitch_detection(v, &t_op, ov),
-                Vad::Two(v) => ltp_flag_update(v, mode, ov),
+                Vad::One(v) => vad_pitch_detection(v, &t_op),
+                Vad::Two(v) => ltp_flag_update(v, mode),
             }
         }
 
@@ -458,7 +439,6 @@ impl CodAmr {
         ana: &mut [i16; MAX_PRM_SIZE],
         mut ana_pos: usize,
     ) {
-        let ov = &mut self.overflow;
         let mut xn = [0i16; L_SUBFR];
         let mut xn2 = [0i16; L_SUBFR];
         let mut code = [0i16; L_SUBFR];
@@ -531,7 +511,6 @@ impl CodAmr {
                 &mut g_coeff,
                 &mut ana[..],
                 &mut ana_pos,
-                ov,
             );
             crate::stages::mark(crate::stages::E_CL);
             if sub_nr == 0 && self.ol_gain_flg[0] > 0 {
@@ -553,7 +532,6 @@ impl CodAmr {
                 &mut ana_pos,
                 mode,
                 sub_nr,
-                ov,
             );
             crate::stages::mark(crate::stages::E_CB);
             let mut g = Gains {
@@ -578,7 +556,6 @@ impl CodAmr {
                 &mut g,
                 &mut ana[..],
                 &mut ana_pos,
-                ov,
             );
             crate::stages::mark(crate::stages::E_GAIN);
             update_gp_clipping(&mut self.ton_stab_st, g.gain_pit);
@@ -712,19 +689,8 @@ impl CodAmr {
 
 /// `Prm2bits`: parameters to serial bits (MSB first per parameter).
 fn prm2bits(mode: CodecMode, prm: &[i16; MAX_PRM_SIZE], bits: &mut [i16; MAX_SERIAL_SIZE]) {
-    let bitno: &[i16] = match mode {
-        CodecMode::MR475 => &BITNO_MR475,
-        CodecMode::MR515 => &BITNO_MR515,
-        CodecMode::MR59 => &BITNO_MR59,
-        CodecMode::MR67 => &BITNO_MR67,
-        CodecMode::MR74 => &BITNO_MR74,
-        CodecMode::MR795 => &BITNO_MR795,
-        CodecMode::MR102 => &BITNO_MR102,
-        CodecMode::MR122 => &BITNO_MR122,
-        CodecMode::MRDTX => &BITNO_MRDTX,
-    };
     let mut pos = 0;
-    for (&value, &n) in prm.iter().zip(&bitno[..PRMNO[mode as usize] as usize]) {
+    for (&value, &n) in prm.iter().zip(mode.bitno()) {
         let n = n as usize;
         for k in 0..n {
             bits[pos + k] = (value >> (n - 1 - k)) & 1;

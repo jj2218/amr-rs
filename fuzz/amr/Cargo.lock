@@ -15,11 +15,11 @@ dependencies = [
 
 [[package]]
 name = "amr-nb"
-version = "0.2.7"
+version = "0.2.8"
 
 [[package]]
 name = "amr-wb"
-version = "0.4.6"
+version = "0.4.7"
 
 [[package]]
 name = "arbitrary"

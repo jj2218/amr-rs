@@ -3,8 +3,7 @@
 //! truncates).
 
 use crate::basic_op::{
-    Flag, MAX_16, MAX_32, MIN_16, MIN_32, add, div_s, l_mac_energy, l_mult, l_shl, l_shr, mult,
-    norm_l, round, sub,
+    MAX_16, MAX_32, add, div_s, energy, l_mult, l_shl, l_shr, mult, norm_l, round, sub,
 };
 use crate::cnst::L_FRAME;
 use crate::math::inv_sqrt;
@@ -21,33 +20,42 @@ impl Default for AgcState {
     }
 }
 
-impl AgcState {
-    /// `agc_reset`.
-    pub(crate) fn reset(&mut self) {
-        self.past_gain = 4096;
-    }
-}
-
 /// `energy_old` (static in C): energy of `in_[..l_trm] >> 2`.
-fn energy_old(in_: &[i16], l_trm: usize, ov: &mut Flag) -> i32 {
+fn energy_old(in_: &[i16], l_trm: usize) -> i32 {
     let mut t = [0i16; L_FRAME];
     for (t, &v) in t.iter_mut().zip(&in_[..l_trm]) {
         *t = v >> 2;
     }
-    l_mac_energy(&t[..l_trm], ov)
+    energy(0, &t[..l_trm])
 }
 
 /// `energy_new` (static in C): energy of `in_[..l_trm]` scaled by 1/16, falling back to
-/// `energy_old` (with the overflow flag restored first) if the sum saturates.
-fn energy_new(in_: &[i16], l_trm: usize, ov: &mut Flag) -> i32 {
-    let ov_save = *ov;
-    let s = l_mac_energy(&in_[..l_trm], ov);
+/// `energy_old` if the sum saturates.
+fn energy_new(in_: &[i16], l_trm: usize) -> i32 {
+    let s = energy(0, &in_[..l_trm]);
     if s != MAX_32 {
         s >> 4
     } else {
-        *ov = ov_save;
-        energy_old(in_, l_trm, ov)
+        energy_old(in_, l_trm)
     }
+}
+
+/// The gain that takes `sig_out` to the energy of `sig_in`; `None`: `sig_out` is silent.
+fn energy_gain(sig_in: &[i16], sig_out: &[i16], l_trm: usize) -> Option<i16> {
+    let s = energy_new(sig_out, l_trm);
+    if s == 0 {
+        return None;
+    }
+    let exp = norm_l(s) - 1;
+    let gain_out = round(l_shl(s, exp));
+    let s = energy_new(sig_in, l_trm);
+    if s == 0 {
+        return Some(0);
+    }
+    let i = norm_l(s);
+    let gain_in = round(l_shl(s, i));
+    let s = l_shl(div_s(gain_out, gain_in) as i32, 7);
+    Some(round(l_shl(inv_sqrt(l_shr(s, exp - i)), 9)))
 }
 
 /// `agc`: scales `sig_out[..l_trm]` to the energy of `sig_in[..l_trm]`, smoothing the gain with
@@ -58,32 +66,12 @@ pub(crate) fn agc(
     sig_out: &mut [i16],
     agc_fac: i16,
     l_trm: usize,
-    ov: &mut Flag,
 ) {
-    let mut s = energy_new(sig_out, l_trm, ov);
-    if s == 0 {
+    let Some(g) = energy_gain(sig_in, sig_out, l_trm) else {
         st.past_gain = 0;
         return;
-    }
-    let mut exp = norm_l(s) - 1;
-    let mut l_temp = l_shl(s, exp);
-    let gain_out = round(l_temp, ov);
-
-    s = energy_new(sig_in, l_trm, ov);
-    let g0: i16 = if s == 0 {
-        0
-    } else {
-        let i = norm_l(s);
-        l_temp = l_shl(s, i);
-        let gain_in = round(l_temp, ov);
-        exp -= i;
-        s = div_s(gain_out, gain_in) as i32;
-        s = l_shl(s, 7);
-        s = l_shr(s, exp);
-        s = inv_sqrt(s);
-        let i = round(l_shl(s, 9), ov);
-        mult(i, sub(32767, agc_fac, ov), ov)
     };
+    let g0 = mult(g, sub(32767, agc_fac));
 
     let mut gain = st.past_gain;
     if agc_fac >= 0 && g0 >= 0 {
@@ -92,76 +80,31 @@ pub(crate) fn agc(
         // then the scaling as lanes: `l_mult` can't saturate (gain > -32768), `L_shl(.., 3)`
         // clamps 16 v gain, i.e. v gain at +-2^27, then `>> 16`.
         let mut gains = [0i16; L_FRAME];
-        let mut sat = false;
         for g in &mut gains[..l_trm] {
             let s = ((gain as i32 * agc_fac as i32) >> 15) + g0 as i32;
-            sat |= s > MAX_16 as i32;
             gain = s.min(MAX_16 as i32) as i16;
             *g = gain;
         }
-        *ov |= sat;
         for (v, &g) in sig_out[..l_trm].iter_mut().zip(&gains) {
             let p = *v as i32 * g as i32;
             *v = (p.clamp(-(1 << 27), (1 << 27) - 1) >> 12) as i16;
         }
     } else {
         for v in &mut sig_out[..l_trm] {
-            gain = mult(gain, agc_fac, ov);
-            gain = add(gain, g0, ov);
-            *v = (l_shl(l_mult(*v, gain, ov), 3) >> 16) as i16;
+            gain = mult(gain, agc_fac);
+            gain = add(gain, g0);
+            *v = (l_shl(l_mult(*v, gain), 3) >> 16) as i16;
         }
     }
     st.past_gain = gain;
 }
 
 /// `agc2`: like `agc` but without smoothing or state (gain applied directly, saturating).
-pub(crate) fn agc2(sig_in: &[i16], sig_out: &mut [i16], l_trm: usize, ov: &mut Flag) {
-    let mut s = energy_new(sig_out, l_trm, ov);
-    if s == 0 {
-        return;
-    }
-    let mut exp = norm_l(s) - 1;
-    let mut l_temp = l_shl(s, exp);
-    let gain_out = round(l_temp, ov);
-
-    s = energy_new(sig_in, l_trm, ov);
-    let g0 = if s == 0 {
-        0
-    } else {
-        let i = norm_l(s);
-        l_temp = l_shl(s, i);
-        let gain_in = round(l_temp, ov);
-        exp -= i;
-        let temp = div_s(gain_out, gain_in);
-        s = temp as i32;
-        s = if s > 0x00FF_FFFF {
-            MAX_32
-        } else if s < -16_777_216 {
-            MIN_32
-        } else {
-            s << 7
-        };
-        s = l_shr(s, exp);
-        s = inv_sqrt(s);
-        l_temp = if s > 0x003F_FFFF {
-            MAX_32
-        } else if s < -4_194_304 {
-            MIN_32
-        } else {
-            s << 9
-        };
-        round(l_temp, ov)
-    };
-
-    for i in (0..l_trm).rev() {
-        let l_temp = l_mult(sig_out[i], g0, ov);
-        sig_out[i] = if l_temp > 0x0FFF_FFFF {
-            MAX_16
-        } else if l_temp < -268_435_456 {
-            MIN_16
-        } else {
-            (l_temp >> 13) as i16
-        };
+pub(crate) fn agc2(sig_in: &[i16], sig_out: &mut [i16], l_trm: usize) {
+    if let Some(g) = energy_gain(sig_in, sig_out, l_trm) {
+        for v in &mut sig_out[..l_trm] {
+            *v = (l_shl(l_mult(*v, g), 3) >> 16) as i16;
+        }
     }
 }
 
@@ -203,18 +146,18 @@ mod vs_ref {
             let mut x = [0i16; 160];
             sig(&mut g, &mut x);
             for new in [false, true] {
-                let mut ov = g.u64() & 1 == 0;
+                let ov = g.u64() & 1 == 0;
                 let mut cov = ov as i32;
                 let (r, c) = if new {
-                    (energy_new(&x, l, &mut ov), unsafe {
+                    (energy_new(&x, l), unsafe {
                         energy_new_Wrapper(x.as_mut_ptr(), l as i16, &mut cov)
                     })
                 } else {
-                    (energy_old(&x, l, &mut ov), unsafe {
+                    (energy_old(&x, l), unsafe {
                         energy_old_Wrapper(x.as_mut_ptr(), l as i16, &mut cov)
                     })
                 };
-                assert_eq!((r, ov), (c, cov != 0), "case {case} new={new}");
+                assert_eq!((r), (c), "case {case} new={new}");
             }
         }
     }
@@ -226,7 +169,7 @@ mod vs_ref {
             let mut st = AgcState { past_gain: g.i16() };
             let mut cst = CState(st.past_gain);
             if seq % 2 == 0 {
-                st.reset();
+                st = Default::default();
                 assert_eq!(unsafe { agc_reset((&raw mut cst).cast()) }, 0);
                 assert_eq!(st.past_gain, cst.0);
             }
@@ -237,10 +180,8 @@ mod vs_ref {
                 sig(&mut g, &mut i);
                 sig(&mut g, &mut o);
                 let (mut ci, mut co) = (i, o);
-                let mut ov = false;
-                agc(&mut st, &i, &mut o, fac, l, &mut ov);
+                agc(&mut st, &i, &mut o, fac, l);
                 {
-                    let _l = ref26073_sys::lock();
                     unsafe {
                         c_agc(
                             (&raw mut cst).cast(),
@@ -266,10 +207,8 @@ mod vs_ref {
             sig(&mut g, &mut i);
             sig(&mut g, &mut o);
             let (mut ci, mut co) = (i, o);
-            let mut ov = false;
-            agc2(&i, &mut o, l, &mut ov);
+            agc2(&i, &mut o, l);
             {
-                let _l = ref26073_sys::lock();
                 unsafe { c_agc2(ci.as_mut_ptr(), co.as_mut_ptr(), l as i16) };
             }
             assert_eq!(o, co, "case {case}");

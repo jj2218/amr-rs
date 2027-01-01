@@ -18,7 +18,9 @@ for c in "$@"; do
     cargo package -q -p "$c" --allow-dirty --locked
     v=$(cargo metadata --format-version 1 --no-deps | python3 -I -c \
         "import json,sys; print(next(p['version'] for p in json.load(sys.stdin)['packages'] if p['name'] == sys.argv[1]))" "$c")
-    tar -xzf "target/package/$c-$v.crate" -C "$tmp"
+    # -m: cargo gives every file in a .crate one old date, so at an unchanged version it took the
+    # last run's library for fresh and tested that (2026-12-31)
+    tar -xzmf "target/package/$c-$v.crate" -C "$tmp"
     if out=$(cd "$tmp/$c-$v" && CARGO_TARGET_DIR="$OLDPWD/target/package-test" cargo test -q --offline 2>&1); then
         echo "package-test: $c $v ok ($(grep -o '[0-9]* passed' <<<"$out" | awk '{s += $1} END {print s+0}') passed from the .crate)"
     else

@@ -24,25 +24,12 @@ fn main() {
         )
     });
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let code = thread_local_flags(&src, &out);
     // the makefile's `SPC_OBJS` + `FIPOP_SRCS`
     let files: Vec<PathBuf> = makefile_list(&makefile, "SPC_OBJS", ".o")
         .iter()
         .chain(&makefile_list(&makefile, "FIPOP_SRCS", ".c"))
-        .map(|f| {
-            let path = src.join(format!("{f}.c"));
-            // `sp_enc.c` and `sp_dec.c` end in NUL padding: GCC warns about it on every build (in
-            // every cargo run's output), so those compile from a copy without the NULs. Headers
-            // still come from `src` (the include path).
-            let mut code =
-                std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            if !code.contains(&0) {
-                return path;
-            }
-            code.retain(|&c| c != 0);
-            let copy = out.join(format!("{f}.c"));
-            std::fs::write(&copy, code).unwrap();
-            copy
-        })
+        .map(|f| code.join(format!("{f}.c")))
         .collect();
     // the makefile's `VAD=` picks the encoder's detector at compile time: one library for each
     for (vad, lib, prefix) in [
@@ -55,7 +42,7 @@ fn main() {
         legacy_c(&mut b)
             .flag("-fwrapv")
             .opt_level(2)
-            .include(&src)
+            .include(&code)
             .define("linux", None)
             .define("i386", None)
             .define("WMOPS", "0")

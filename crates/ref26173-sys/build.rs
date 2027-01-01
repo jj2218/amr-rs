@@ -28,20 +28,21 @@ fn main() {
         .into_iter()
         .filter(|o| o != "decoder")
         .collect();
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let code = thread_local_flags(&src, &out);
     let mut b = cc::Build::new();
     // typedefs.h only knows 32-bit `linux && i386` as little-endian PC: the same types here.
     // -fwrapv: basicop2.c detects overflow after a signed add (UB), as 2001 compilers wrapped.
     legacy_c(&mut b)
         .flag("-fwrapv")
         .opt_level(2)
-        .include(&src)
+        .include(&code)
         .define("linux", None)
         .define("i386", None)
         .define("WMOPS", "0");
     for f in &objs {
-        b.file(src.join(format!("{f}.c")));
+        b.file(code.join(format!("{f}.c")));
     }
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     zeroed_malloc(&mut b, &out);
     assert_wrapping(&b);
     b.compile("ref26173");

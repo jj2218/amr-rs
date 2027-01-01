@@ -8,8 +8,8 @@
 #![allow(clippy::too_many_arguments)] // signatures mirror the C functions
 
 use crate::basic_op::{
-    Flag, MAX_16, MAX_32, abs_s, add, div_s, l_add, l_mac, l_mult, l_shl, max_abs, mpy_32, norm_l,
-    round, shr, sub, sum_abs,
+    MAX_16, MAX_32, abs_s, add, div_s, l_mac, l_mac_dot, l_shl, max_abs, mpy_32, norm_l, round,
+    shr, sub, sum_abs,
 };
 use crate::cnst::{CodecMode, L_SUBFR, M, PIT_MAX};
 use crate::excitation::pred_lt_3or6;
@@ -35,9 +35,8 @@ pub(crate) fn convolve_portable(x: &[i16], h: &[i16], y: &mut [i16]) {
     // Partial sums stay below 2^30 (no L_mac saturation) if max|x| * sum|h| does; then the
     // result is exactly clamp(sum >> 12). Otherwise the C loop.
     if max_abs(&x[..L]) * sum_abs(&h[..L]) >= 1 << 30 {
-        let ov = &mut false;
         for n in 0..L {
-            let s = (0..=n).fold(0, |s, i| l_mac(s, x[i], h[n - i], ov));
+            let s = (0..=n).fold(0, |s, i| l_mac(s, x[i], h[n - i]));
             y[n] = (l_shl(s, 3) >> 16) as i16;
         }
         return;
@@ -75,13 +74,12 @@ pub(super) fn interpol_3or6(corr: &[i16], lag: usize, mut frac: i16, flag3: bool
     let c2 = (UP_SAMP_MAX - frac) as usize;
     // TS 26.073's saturating L_mac chain and round (opencore wraps: saturated correlations
     // times the taps can pass 2^30).
-    let ov = &mut false;
     let mut s: i32 = 0;
     for i in 0..L_INTER_SRCH as usize {
-        s = l_mac(s, corr[x - i], INTER_6[c1 + 6 * i], ov);
-        s = l_mac(s, corr[x + 1 + i], INTER_6[c2 + 6 * i], ov);
+        s = l_mac(s, corr[x - i], INTER_6[c1 + 6 * i]);
+        s = l_mac(s, corr[x + 1 + i], INTER_6[c2 + 6 * i]);
     }
-    round(s, ov)
+    round(s)
 }
 
 /// `Norm_Corr`: normalised correlation between `xn` and the filtered past excitation for lags
@@ -147,12 +145,8 @@ pub(super) fn norm_corr(
         let (s, s2) = if let Some(f) = fast {
             f
         } else {
-            let mut o = false;
-            let s2 = s_excf.iter().fold(0, |a, &e| l_mac(a, e, e, &mut o));
-            let s = xn
-                .iter()
-                .zip(&s_excf)
-                .fold(0, |a, (&x, &e)| l_mac(a, x, e, &mut o));
+            let s2 = s_excf.iter().fold(0, |a, &e| l_mac(a, e, e));
+            let s = xn.iter().zip(&s_excf).fold(0, |a, (&x, &e)| l_mac(a, x, e));
             (s, s2)
         };
         corr_norm[i - t_min] = norm_of(s, s2);
@@ -549,59 +543,46 @@ pub(crate) fn enc_lag6(t0: i16, t0_frac: i16, t0_min: i16, delta_flag: bool) -> 
 }
 
 /// `G_pitch`: adaptive-codebook gain; `g_coeff` receives `<y1,y1>` and `-2<xn,y1>` style terms
-/// (mantissa, exponent pairs). Follows TS 26.073 `g_pitch.c`, global `Overflow` included: each
-/// sum restarts with `ov` cleared and is redone on `y1 / 4` if it saturated. (opencore's
-/// optimised version tests for i32 wrap instead and denormalises the scaled `<xn,y1>` by 4
-/// instead of 2: wrong gains on near-full-scale input, `tests/conformance.rs`.)
-pub(crate) fn g_pitch(
-    mode: CodecMode,
-    xn: &[i16],
-    y1: &[i16],
-    g_coeff: &mut [i16],
-    l_subfr: usize,
-    ov: &mut Flag,
-) -> i16 {
-    /// `s = 1; for i { s = L_mac(s, a[i] >> sa, b[i] >> sb) }`, saturating, setting `ov`.
-    /// Fast path (unshifted calls): if 1 + 2 max|a| sum|b| <= MAX_32, no product or partial
-    /// sum saturates and the chain is 1 + 2 <a, b> (a plain, vectorising i32 dot).
-    fn mac(a: &[i16], sa: u32, b: &[i16], sb: u32, ov: &mut Flag) -> i32 {
-        if sa == 0 && sb == 0 && 2 * max_abs(a) * sum_abs(b) < MAX_32 as i64 {
+/// (mantissa, exponent pairs). Follows TS 26.073 `g_pitch.c`, its test of the global `Overflow`
+/// included: each sum is redone on `y1 / 4` if it saturated. (opencore's optimised version tests
+/// for i32 wrap instead and denormalises the scaled `<xn,y1>` by 4 instead of 2: wrong gains on
+/// near-full-scale input, `tests/conformance.rs`.)
+pub(crate) fn g_pitch(mode: CodecMode, xn: &[i16], y1: &[i16], g_coeff: &mut [i16]) -> i16 {
+    /// `for i { s = L_mac(s, a[i], b[i]) }` from s = 1; `None` if an operator saturates. Fast
+    /// path: if 1 + 2 max|a| sum|b| <= MAX_32, none does (a plain, vectorising i32 dot).
+    fn mac(a: &[i16], b: &[i16]) -> Option<i32> {
+        if 2 * max_abs(a) * sum_abs(b) < MAX_32 as i64 {
             let d = a
                 .iter()
                 .zip(b)
                 .fold(0i32, |s, (&x, &y)| s.wrapping_add(x as i32 * y as i32));
-            return 1 + 2 * d;
+            return Some(1 + 2 * d);
         }
-        a.iter()
-            .zip(b)
-            .fold(1, |s, (&x, &y)| l_add(s, l_mult(x >> sa, y >> sb, ov), ov))
+        a.iter().zip(b).try_fold(1i32, |s, (&x, &y)| {
+            s.checked_add((x as i32 * y as i32).checked_mul(2)?)
+        })
     }
-    let (xn, y1) = (&xn[..l_subfr], &y1[..l_subfr]);
-    *ov = false;
-    let mut s = mac(y1, 0, y1, 0, ov);
-    let (yy, mut exp_yy);
-    if !*ov {
-        exp_yy = norm_l(s);
-        yy = round(l_shl(s, exp_yy), ov);
-    } else {
-        s = mac(y1, 2, y1, 2, ov);
-        exp_yy = norm_l(s);
-        yy = round(l_shl(s, exp_yy), ov);
-        exp_yy -= 4;
-    }
-    *ov = false;
-    s = mac(xn, 0, y1, 0, ov);
-    let (mut xy, exp_xy);
-    if !*ov {
+    /// `(round(L_shl(s, e)), e)`, e = `norm_l(s)`.
+    fn norm(s: i32) -> (i16, i16) {
         let e = norm_l(s);
-        xy = round(l_shl(s, e), ov);
-        exp_xy = e;
-    } else {
-        s = mac(xn, 0, y1, 2, ov);
-        let e = norm_l(s);
-        xy = round(l_shl(s, e), ov);
-        exp_xy = e - 2;
+        (round(l_shl(s, e)), e)
     }
+    let (xn, y1) = (&xn[..L_SUBFR], &y1[..L_SUBFR]);
+    let quarter: [i16; L_SUBFR] = core::array::from_fn(|i| y1[i] >> 2);
+    let (yy, exp_yy) = match mac(y1, y1) {
+        Some(s) => norm(s),
+        None => {
+            let (yy, e) = norm(l_mac_dot(1, &quarter, &quarter));
+            (yy, e - 4)
+        }
+    };
+    let (mut xy, exp_xy) = match mac(xn, y1) {
+        Some(s) => norm(s),
+        None => {
+            let (xy, e) = norm(l_mac_dot(1, xn, &quarter));
+            (xy, e - 2)
+        }
+    };
     g_coeff[0] = yy;
     g_coeff[1] = 15 - exp_yy;
     g_coeff[2] = xy;
@@ -611,7 +592,7 @@ pub(crate) fn g_pitch(
     }
     xy >>= 1;
     let mut gain = div_s(xy, yy);
-    gain = shr(gain, exp_xy - exp_yy, ov);
+    gain = shr(gain, exp_xy - exp_yy);
     gain = gain.min(19661);
     if mode == CodecMode::MR122 {
         gain &= !3;
@@ -626,14 +607,13 @@ pub(crate) fn q_gain_pitch(
     gp_limit: i16,
     gain: &mut i16,
     cand: Option<(&mut [i16; 3], &mut [i16; 3])>,
-    ov: &mut Flag,
 ) -> i16 {
     let q = &QUA_GAIN_PITCH;
-    let mut err_min = abs_s(sub(*gain, q[0], ov));
+    let mut err_min = abs_s(sub(*gain, q[0]));
     let mut index = 0usize;
     for i in 1..NB_QUA_PITCH {
         if q[i] <= gp_limit {
-            let err = abs_s(sub(*gain, q[i], ov));
+            let err = abs_s(sub(*gain, q[i]));
             if err < err_min {
                 err_min = err;
                 index = i;
@@ -700,10 +680,10 @@ pub(crate) fn check_lsp(st: &mut TonStabState, lsp: &[i16; M]) -> bool {
 }
 
 /// `check_gp_clipping`.
-pub(crate) fn check_gp_clipping(st: &TonStabState, g_pitch: i16, ov: &mut Flag) -> bool {
-    let mut sum = shr(g_pitch, 3, ov);
+pub(crate) fn check_gp_clipping(st: &TonStabState, g_pitch: i16) -> bool {
+    let mut sum = shr(g_pitch, 3);
     for &g in &st.gp {
-        sum = add(sum, g, ov);
+        sum = add(sum, g);
     }
     sum > GP_CLIP
 }
@@ -743,7 +723,6 @@ pub(crate) fn cl_ltp(
     g_coeff: &mut [i16; 6],
     ana: &mut [i16],
     ana_pos: &mut usize,
-    ov: &mut Flag,
 ) -> ClLtpOut {
     let (t0, t0_frac, resu3, index) =
         pitch_fr(pitch_st, mode, t_op, exc, exc_off, xn, h1, frame_offset);
@@ -751,11 +730,11 @@ pub(crate) fn cl_ltp(
     *ana_pos += 1;
     pred_lt_3or6(exc, exc_off, t0, t0_frac, L_SUBFR as i16, resu3 as i16);
     convolve(&exc[exc_off..], h1, yl);
-    let mut gain_pit = g_pitch(mode, xn, yl, g_coeff, L_SUBFR, ov);
+    let mut gain_pit = g_pitch(mode, xn, yl, g_coeff);
     let mut gpc_flag = false;
     let mut gp_limit = MAX_16;
     if lsp_flag && gain_pit > GP_CLIP {
-        gpc_flag = check_gp_clipping(ton_st, gain_pit, ov);
+        gpc_flag = check_gp_clipping(ton_st, gain_pit);
     }
     if matches!(mode, CodecMode::MR475 | CodecMode::MR515) {
         gain_pit = gain_pit.min(13926);
@@ -768,7 +747,7 @@ pub(crate) fn cl_ltp(
             gain_pit = GP_CLIP;
         }
         if mode == CodecMode::MR122 {
-            ana[*ana_pos] = q_gain_pitch(CodecMode::MR122, gp_limit, &mut gain_pit, None, ov);
+            ana[*ana_pos] = q_gain_pitch(CodecMode::MR122, gp_limit, &mut gain_pit, None);
             *ana_pos += 1;
         }
     }
@@ -791,6 +770,7 @@ pub(crate) fn cl_ltp(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::basic_op::{add, l_mult};
     use crate::testutil::{N, Rng};
 
     /// `simd::norm_lags` is `norm_lags_portable`: same verdict, same sums up to it, on 1 to 40
@@ -856,11 +836,10 @@ mod tests {
             let temp = g.i16();
             let (h_fac, scaling) = if case & 1 == 0 { (12, 0) } else { (14, 2) };
             // TS 26.073: add(extract_h(L_shl(L_mult(temp, h[j]), 15 - h_fac)), v[j - 1]).
-            let o = &mut false;
             let mut want = v;
             for j in (1..L_SUBFR).rev() {
-                let s = (l_shl(l_mult(temp, h[j], o), 15 - h_fac as i16) >> 16) as i16;
-                want[j] = add(s, want[j - 1], o);
+                let s = (l_shl(l_mult(temp, h[j]), 15 - h_fac as i16) >> 16) as i16;
+                want[j] = add(s, want[j - 1]);
             }
             want[0] = temp >> scaling;
             next_excf(&mut v, &h, max_abs(&h) as i32, temp, h_fac, scaling);

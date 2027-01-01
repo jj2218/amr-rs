@@ -29,8 +29,8 @@ fn vad1_vs_ref() {
             c.tone = tone;
             r.best_corr_hp = corr;
             c.best_corr_hp = corr;
-            let (mut ov, mut o) = (false, 0);
-            let rv = vad1(&mut r, &buf, &mut ov);
+            let mut o = 0;
+            let rv = vad1(&mut r, &buf);
             let cv = unsafe { c_vad1(&mut c, buf.as_mut_ptr().add(40), &mut o) };
             assert!(
                 rv == cv && same1(&r, &c),

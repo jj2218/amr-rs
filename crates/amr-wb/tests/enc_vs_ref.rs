@@ -258,7 +258,7 @@ fn awb_matches_the_reference_writer() {
     let mut c = ref26173_sys::Encoder::new(true);
     let mut words = [0i16; COD_WORDS];
     // SAFETY: `Write_serial` reads at most 477 bits of `prms`; the state and file are live
-    // until closed. It touches no global (no lock needed; `encode` takes it).
+    // until closed.
     let theirs = unsafe {
         let mut tx = std::ptr::null_mut();
         refwb_Init_write_serial(&mut tx);

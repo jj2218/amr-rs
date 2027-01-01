@@ -6,6 +6,8 @@ pub(crate) const M: usize = 10;
 pub(crate) const MP1: usize = M + 1;
 /// Samples per 20 ms frame (8 kHz).
 pub const L_FRAME: usize = 160;
+/// The PCM sample rate in Hz, of the encoder's input and the decoder's output.
+pub const SAMPLE_RATE: u32 = 8000;
 /// Samples per subframe.
 pub(crate) const L_SUBFR: usize = 40;
 /// Maximum pitch lag.
@@ -55,6 +57,13 @@ impl Mode {
         Self::ALL.get(n).copied()
     }
 
+    /// The bit rate in bit/s, e.g. 12200 for [`Mode::MR122`]. To find the mode of a rate:
+    /// `Mode::ALL.into_iter().find(|m| m.bit_rate() == 12200)`.
+    #[must_use]
+    pub fn bit_rate(self) -> u32 {
+        self.bits() as u32 * 50 // frames per second
+    }
+
     /// Serial bits in a speech frame of this mode.
     #[must_use]
     pub fn bits(self) -> usize {
@@ -85,6 +94,22 @@ pub(crate) enum CodecMode {
 }
 
 impl CodecMode {
+    /// Bits per parameter (`bitno_ptr[mode]`).
+    pub(crate) fn bitno(self) -> &'static [i16] {
+        use crate::tables::*;
+        match self {
+            Self::MR475 => &BITNO_MR475,
+            Self::MR515 => &BITNO_MR515,
+            Self::MR59 => &BITNO_MR59,
+            Self::MR67 => &BITNO_MR67,
+            Self::MR74 => &BITNO_MR74,
+            Self::MR795 => &BITNO_MR795,
+            Self::MR102 => &BITNO_MR102,
+            Self::MR122 => &BITNO_MR122,
+            Self::MRDTX => &BITNO_MRDTX,
+        }
+    }
+
     /// All modes in discriminant order: `ALL[i]` is mode `i` (speech modes are `ALL[..8]`).
     pub(crate) const ALL: [CodecMode; 9] = [
         CodecMode::MR475,
@@ -129,3 +154,13 @@ impl From<Mode> for CodecMode {
         CodecMode::ALL[m as usize]
     }
 }
+
+/// `L_FRAME / 2`.
+pub(crate) const L_FRAME_BY2: usize = L_FRAME / 2;
+/// Parameters of a 12.2 kbit/s frame, the most.
+pub(crate) const MAX_PRM_SIZE: usize = 57;
+/// Pitch-sharpening limits.
+pub(crate) const SHARPMAX: i16 = 13017;
+pub(crate) const SHARPMIN: i16 = 0;
+/// Every sample of an encoder homing frame.
+pub(crate) const EHF: i16 = 0x0008;

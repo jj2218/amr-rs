@@ -6,8 +6,8 @@
 #![allow(clippy::needless_range_loop)] // index loops mirror the C code 1:1
 
 use crate::basic_op::{
-    Flag, abs_s, add, div_s, l_add, l_extract, l_mac, l_msu, l_mult, l_negate, l_shl, l_shr,
-    l_shr_r, l_sub, mpy_32_16, mult, mult_r, norm_s, round, shl, shr, shr_r, sub,
+    abs_s, add, div_s, l_add, l_extract, l_mac, l_msu, l_mult, l_negate, l_shl, l_shr, l_shr_r,
+    l_sub, mpy_32_16, mult, mult_r, norm_s, round, shl, shr, shr_r, sub,
 };
 use crate::cnst::CodecMode;
 use crate::math::{log2, pow2};
@@ -88,7 +88,7 @@ pub(crate) struct Vad2State {
 }
 
 /// `c_fft`: in-place complex FFT of 64 points (interleaved re/im), scaled by 1/2 per stage.
-pub(super) fn c_fft(x: &mut [i16; FFT_LEN], ov: &mut Flag) {
+pub(super) fn c_fft(x: &mut [i16; FFT_LEN]) {
     const SIZE: i16 = FFT_LEN as i16;
     let mut j: i16 = 0;
     let mut i: i16 = 0;
@@ -99,120 +99,120 @@ pub(super) fn c_fft(x: &mut [i16; FFT_LEN], ov: &mut Flag) {
         }
         let mut k = SIZE / 2;
         while j >= k {
-            j = sub(j, k, ov);
-            k = shr(k, 1, ov);
+            j = sub(j, k);
+            k = shr(k, 1);
         }
-        j = add(j, k, ov);
+        j = add(j, k);
         i += 2;
     }
     for (stage, &ii) in II_TABLE.iter().enumerate() {
-        let jj = shl(2, stage as i16, ov);
-        let kk = shl(jj, 1, ov);
-        let ii2 = shl(ii, 1, ov);
+        let jj = shl(2, stage as i16);
+        let kk = shl(jj, 1);
+        let ii2 = shl(ii, 1);
         let mut ji: i16 = 0;
         let mut j = 0;
         while j < jj {
             let mut k = j;
             while k < SIZE {
-                let kj = add(k, jj, ov) as usize;
+                let kj = add(k, jj) as usize;
                 let (k_, ji_) = (k as usize, ji as usize);
-                let mut ftmp_real = l_mult(x[kj], PHS_TBL[ji_], ov);
-                ftmp_real = l_msu(ftmp_real, x[kj + 1], PHS_TBL[ji_ + 1], ov);
-                let mut ftmp_imag = l_mult(x[kj + 1], PHS_TBL[ji_], ov);
-                ftmp_imag = l_mac(ftmp_imag, x[kj], PHS_TBL[ji_ + 1], ov);
-                let tmp1 = round(ftmp_real, ov);
-                let tmp2 = round(ftmp_imag, ov);
-                let t = sub(x[k_], tmp1, ov);
-                x[kj] = shr(t, 1, ov);
-                let t = sub(x[k_ + 1], tmp2, ov);
-                x[kj + 1] = shr(t, 1, ov);
-                let t = add(x[k_], tmp1, ov);
-                x[k_] = shr(t, 1, ov);
-                let t = add(x[k_ + 1], tmp2, ov);
-                x[k_ + 1] = shr(t, 1, ov);
+                let mut ftmp_real = l_mult(x[kj], PHS_TBL[ji_]);
+                ftmp_real = l_msu(ftmp_real, x[kj + 1], PHS_TBL[ji_ + 1]);
+                let mut ftmp_imag = l_mult(x[kj + 1], PHS_TBL[ji_]);
+                ftmp_imag = l_mac(ftmp_imag, x[kj], PHS_TBL[ji_ + 1]);
+                let tmp1 = round(ftmp_real);
+                let tmp2 = round(ftmp_imag);
+                let t = sub(x[k_], tmp1);
+                x[kj] = shr(t, 1);
+                let t = sub(x[k_ + 1], tmp2);
+                x[kj + 1] = shr(t, 1);
+                let t = add(x[k_], tmp1);
+                x[k_] = shr(t, 1);
+                let t = add(x[k_ + 1], tmp2);
+                x[k_ + 1] = shr(t, 1);
                 k += kk;
             }
-            ji = add(ji, ii2, ov);
+            ji = add(ji, ii2);
             j += 2;
         }
     }
 }
 
 /// `r_fft`: in-place real FFT of 128 points (packed: `x[0]` DC, `x[1]` Nyquist).
-pub(super) fn r_fft(x: &mut [i16; FFT_LEN], ov: &mut Flag) {
-    c_fft(x, ov);
+pub(super) fn r_fft(x: &mut [i16; FFT_LEN]) {
+    c_fft(x);
     let (f1r, f2r) = (x[0], x[1]);
-    x[0] = add(f1r, f2r, ov);
-    x[1] = sub(f1r, f2r, ov);
+    x[0] = add(f1r, f2r);
+    x[1] = sub(f1r, f2r);
     let mut i = 2;
     while i <= FFT_LEN / 2 {
         let j = FFT_LEN - i;
-        let ftmp1_real = add(x[i], x[j], ov);
-        let ftmp1_imag = sub(x[i + 1], x[j + 1], ov);
-        let ftmp2_real = add(x[i + 1], x[j + 1], ov);
-        let ftmp2_imag = sub(x[j], x[i], ov);
+        let ftmp1_real = add(x[i], x[j]);
+        let ftmp1_imag = sub(x[i + 1], x[j + 1]);
+        let ftmp2_real = add(x[i + 1], x[j + 1]);
+        let ftmp2_imag = sub(x[j], x[i]);
         let l1r = (ftmp1_real as i32) << 16;
         let l1i = (ftmp1_imag as i32) << 16;
-        let mut t = l_mac(l1r, ftmp2_real, PHS_TBL[i], ov);
-        t = l_msu(t, ftmp2_imag, PHS_TBL[i + 1], ov);
-        x[i] = round(l_shr(t, 1), ov);
-        let mut t = l_mac(l1i, ftmp2_imag, PHS_TBL[i], ov);
-        t = l_mac(t, ftmp2_real, PHS_TBL[i + 1], ov);
-        x[i + 1] = round(l_shr(t, 1), ov);
-        let mut t = l_mac(l1r, ftmp2_real, PHS_TBL[j], ov);
-        t = l_mac(t, ftmp2_imag, PHS_TBL[j + 1], ov);
-        x[j] = round(l_shr(t, 1), ov);
+        let mut t = l_mac(l1r, ftmp2_real, PHS_TBL[i]);
+        t = l_msu(t, ftmp2_imag, PHS_TBL[i + 1]);
+        x[i] = round(l_shr(t, 1));
+        let mut t = l_mac(l1i, ftmp2_imag, PHS_TBL[i]);
+        t = l_mac(t, ftmp2_real, PHS_TBL[i + 1]);
+        x[i + 1] = round(l_shr(t, 1));
+        let mut t = l_mac(l1r, ftmp2_real, PHS_TBL[j]);
+        t = l_mac(t, ftmp2_imag, PHS_TBL[j + 1]);
+        x[j] = round(l_shr(t, 1));
         let mut t = l_negate(l1i);
-        t = l_msu(t, ftmp2_imag, PHS_TBL[j], ov);
-        t = l_mac(t, ftmp2_real, PHS_TBL[j + 1], ov);
-        x[j + 1] = round(l_shr(t, 1), ov);
+        t = l_msu(t, ftmp2_imag, PHS_TBL[j]);
+        t = l_mac(t, ftmp2_real, PHS_TBL[j + 1]);
+        x[j + 1] = round(l_shr(t, 1));
         i += 2;
     }
 }
 
 /// `fn10Log10`: 10 log10 of a value with `fbits` fractional bits (Q8 result).
-fn fn10_log10(l_input: i32, fbits: i16, ov: &mut Flag) -> i16 {
+fn fn10_log10(l_input: i32, fbits: i16) -> i16 {
     let (integer, fraction) = log2(l_input);
-    let integer = sub(integer, fbits, ov);
-    let l = mpy_32_16(integer, fraction, 24660, ov);
+    let integer = sub(integer, fbits);
+    let l = mpy_32_16(integer, fraction, 24660);
     l_shr_r(l, 6) as i16
 }
 
 /// `block_norm`: normalises `inp` to `headroom` bits below full scale; returns the shift.
-fn block_norm(inp: &[i16], out: &mut [i16], headroom: i16, ov: &mut Flag) -> i16 {
+fn block_norm(inp: &[i16], out: &mut [i16], headroom: i16) -> i16 {
     let max = inp.iter().map(|&v| abs_s(v)).max().unwrap();
     if max != 0 {
-        let scnt = sub(norm_s(max), headroom, ov);
+        let scnt = sub(norm_s(max), headroom);
         for (o, &v) in out.iter_mut().zip(inp) {
-            *o = shl(v, scnt, ov);
+            *o = shl(v, scnt);
         }
         scnt
     } else {
         out.fill(0);
-        sub(16, headroom, ov)
+        sub(16, headroom)
     }
 }
 
 /// `vad2`: VAD option 2 decision for 80 samples (half a frame).
-pub(crate) fn vad2(farray: &[i16], st: &mut Vad2State, ov: &mut Flag) -> bool {
+pub(crate) fn vad2(farray: &[i16], st: &mut Vad2State) -> bool {
     let mut input_buffer = [0i16; FRM_LEN];
     let mut data_buffer = [0i16; FFT_LEN];
     let mut ch_snr = [0i16; NUM_CHAN];
     let mut ch_enrg_db = [0i16; NUM_CHAN];
 
-    st.l_frame_cnt = l_add(st.l_frame_cnt, 1, ov);
-    let normb_shift = block_norm(&farray[..FRM_LEN], &mut input_buffer, FFT_HEADROOM, ov);
-    let s = sub(st.last_normb_shift, normb_shift, ov);
-    st.pre_emp_mem = shr_r(st.pre_emp_mem, s, ov);
+    st.l_frame_cnt = l_add(st.l_frame_cnt, 1);
+    let normb_shift = block_norm(&farray[..FRM_LEN], &mut input_buffer, FFT_HEADROOM);
+    let s = sub(st.last_normb_shift, normb_shift);
+    st.pre_emp_mem = shr_r(st.pre_emp_mem, s);
     st.last_normb_shift = normb_shift;
-    let t = mult(PRE_EMP_FAC, st.pre_emp_mem, ov);
-    data_buffer[DELAY] = add(input_buffer[0], t, ov);
+    let t = mult(PRE_EMP_FAC, st.pre_emp_mem);
+    data_buffer[DELAY] = add(input_buffer[0], t);
     for j in 1..FRM_LEN {
-        let t = mult(PRE_EMP_FAC, input_buffer[j - 1], ov);
-        data_buffer[DELAY + j] = add(input_buffer[j], t, ov);
+        let t = mult(PRE_EMP_FAC, input_buffer[j - 1]);
+        data_buffer[DELAY + j] = add(input_buffer[j], t);
     }
     st.pre_emp_mem = input_buffer[FRM_LEN - 1];
-    r_fft(&mut data_buffer, ov);
+    r_fft(&mut data_buffer);
 
     let mut state_change = false;
     if st.shift_state == 0 {
@@ -238,35 +238,35 @@ pub(crate) fn vad2(farray: &[i16], st: &mut Vad2State, ov: &mut Flag) -> bool {
     for i in 0..NUM_CHAN {
         let mut lenrg: i32 = 0;
         for j in CH_TBL[i][0]..=CH_TBL[i][1] {
-            lenrg = l_mac(lenrg, data_buffer[2 * j], data_buffer[2 * j], ov);
-            lenrg = l_mac(lenrg, data_buffer[2 * j + 1], data_buffer[2 * j + 1], ov);
+            lenrg = l_mac(lenrg, data_buffer[2 * j], data_buffer[2 * j]);
+            lenrg = l_mac(lenrg, data_buffer[2 * j + 1], data_buffer[2 * j + 1]);
         }
-        let tmp = shl(normb_shift, 1, ov);
-        let tmp = sub(tmp, ENRG_NORM_SHIFT[ss], ov);
+        let tmp = shl(normb_shift, 1);
+        let tmp = sub(tmp, ENRG_NORM_SHIFT[ss]);
         lenrg = l_shr_r(lenrg, tmp);
-        let tmp = mult(alpha, CH_TBL_SH[i], ov);
+        let tmp = mult(alpha, CH_TBL_SH[i]);
         let (hi, lo) = l_extract(lenrg);
-        let ltmp = mpy_32_16(hi, lo, tmp, ov);
+        let ltmp = mpy_32_16(hi, lo, tmp);
         let (hi, lo) = l_extract(st.l_ch_enrg[i]);
-        let ltmp1 = mpy_32_16(hi, lo, one_m_alpha, ov);
-        st.l_ch_enrg[i] = l_add(ltmp, ltmp1, ov);
+        let ltmp1 = mpy_32_16(hi, lo, one_m_alpha);
+        st.l_ch_enrg[i] = l_add(ltmp, ltmp1);
         if st.l_ch_enrg[i] < MIN_CHAN_ENRG[ss] {
             st.l_ch_enrg[i] = MIN_CHAN_ENRG[ss];
         }
     }
     let mut ltce: i32 = 0;
     for i in 0..NUM_CHAN {
-        ltce = l_add(ltce, st.l_ch_enrg[i], ov);
+        ltce = l_add(ltce, st.l_ch_enrg[i]);
     }
     let mut lpeak: i32 = 0;
     for i in 2..NUM_CHAN {
-        if l_sub(st.l_ch_enrg[i], lpeak, ov) > 0 {
+        if l_sub(st.l_ch_enrg[i], lpeak) > 0 {
             lpeak = st.l_ch_enrg[i];
         }
     }
     let (hi, lo) = l_extract(ltce);
-    let ltmp = mpy_32_16(hi, lo, 20480, ov);
-    let p2a_flag = l_sub(lpeak, ltmp, ov) > 0;
+    let ltmp = mpy_32_16(hi, lo, 20480);
+    let p2a_flag = l_sub(lpeak, ltmp) > 0;
 
     if st.l_frame_cnt <= 4 {
         for i in 0..NUM_CHAN {
@@ -282,13 +282,13 @@ pub(crate) fn vad2(farray: &[i16], st: &mut Vad2State, ov: &mut Flag) -> bool {
 
     let mut vm_sum: i16 = 0;
     for i in 0..NUM_CHAN {
-        ch_enrg_db[i] = fn10_log10(st.l_ch_enrg[i], FBITS[ss], ov);
-        let ch_noise_db = fn10_log10(st.l_ch_noise[i], FRACTIONAL_BITS_0, ov);
-        ch_snr[i] = sub(ch_enrg_db[i], ch_noise_db, ov);
-        let tmp = mult(21845, ch_snr[i], ov);
-        let ch_snrq = shr_r(tmp, 6, ov);
+        ch_enrg_db[i] = fn10_log10(st.l_ch_enrg[i], FBITS[ss]);
+        let ch_noise_db = fn10_log10(st.l_ch_noise[i], FRACTIONAL_BITS_0);
+        ch_snr[i] = sub(ch_enrg_db[i], ch_noise_db);
+        let tmp = mult(21845, ch_snr[i]);
+        let ch_snrq = shr_r(tmp, 6);
         let j = ch_snrq.clamp(0, 89) as usize;
-        vm_sum = add(vm_sum, VM_TBL[j], ov);
+        vm_sum = add(vm_sum, VM_TBL[j]);
     }
 
     let xt;
@@ -298,61 +298,61 @@ pub(crate) fn vad2(farray: &[i16], st: &mut Vad2State, ov: &mut Flag) -> bool {
         st.neg_snr_bias = 0;
         let mut ltne: i32 = 0;
         for i in 0..NUM_CHAN {
-            ltne = l_add(ltne, st.l_ch_noise[i], ov);
+            ltne = l_add(ltne, st.l_ch_noise[i]);
         }
-        let tne_db = fn10_log10(ltne, FRACTIONAL_BITS_0, ov);
-        xt = sub(tce_db, tne_db, ov);
+        let tne_db = fn10_log10(ltne, FRACTIONAL_BITS_0);
+        xt = sub(tce_db, tne_db);
         st.tsnr = xt;
     } else {
         let mut ltmp1: i32 = 0;
         for i in 0..NUM_CHAN {
-            let mut ltmp2 = l_mult(ch_snr[i], 10885, ov);
+            let mut ltmp2 = l_mult(ch_snr[i], 10885);
             ltmp2 = l_shr(ltmp2, 8);
             let (hi, lo) = l_extract(ltmp2);
-            let hi = add(hi, 3, ov);
-            ltmp2 = pow2(hi, lo, ov);
-            ltmp1 = l_add(ltmp1, ltmp2, ov);
+            let hi = add(hi, 3);
+            ltmp2 = pow2(hi, lo);
+            ltmp1 = l_add(ltmp1, ltmp2);
         }
-        xt = fn10_log10(ltmp1, 4 + 3, ov);
+        xt = fn10_log10(ltmp1, 4 + 3);
         if xt > st.tsnr {
-            let a = l_mult(29491, st.tsnr, ov);
-            let b = l_mult(3277, xt, ov);
-            st.tsnr = round(l_add(a, b, ov), ov);
+            let a = l_mult(29491, st.tsnr);
+            let b = l_mult(3277, xt);
+            st.tsnr = round(l_add(a, b));
         } else {
-            let tmp = mult(20480, st.tsnr, ov);
-            if sub(xt, tmp, ov) > 0 {
-                let a = l_mult(32702, st.tsnr, ov);
-                let b = l_mult(66, xt, ov);
-                st.tsnr = round(l_add(a, b, ov), ov);
+            let tmp = mult(20480, st.tsnr);
+            if sub(xt, tmp) > 0 {
+                let a = l_mult(32702, st.tsnr);
+                let b = l_mult(66, xt);
+                st.tsnr = round(l_add(a, b));
             }
         }
     }
-    let tmp = mult(st.tsnr, 10923, ov);
-    let tsnrq = shr(tmp, 8, ov).clamp(0, 19) as usize;
+    let tmp = mult(st.tsnr, 10923);
+    let tsnrq = shr(tmp, 8).clamp(0, 19) as usize;
 
     if xt < 0 {
-        let mut ltmp1 = l_mult(xt, xt, ov);
+        let mut ltmp1 = l_mult(xt, xt);
         ltmp1 = l_shl(ltmp1, 7);
-        let tmp = round(ltmp1, ov);
-        let a = l_mult(32440, st.neg_snr_var, ov);
-        let b = l_mult(328, tmp, ov);
-        st.neg_snr_var = round(l_add(a, b, ov), ov).min(1024);
-        let mut tmp = sub(st.neg_snr_var, 166, ov);
-        tmp = shl(tmp, 4, ov);
-        tmp = mult_r(tmp, 24576, ov);
-        st.neg_snr_bias = if tmp < 0 { 0 } else { shr(tmp, 8, ov) };
+        let tmp = round(ltmp1);
+        let a = l_mult(32440, st.neg_snr_var);
+        let b = l_mult(328, tmp);
+        st.neg_snr_var = round(l_add(a, b)).min(1024);
+        let mut tmp = sub(st.neg_snr_var, 166);
+        tmp = shl(tmp, 4);
+        tmp = mult_r(tmp, 24576);
+        st.neg_snr_bias = if tmp < 0 { 0 } else { shr(tmp, 8) };
     }
 
-    let tmp = add(VM_THRESHOLD_TABLE[tsnrq], st.neg_snr_bias, ov);
+    let tmp = add(VM_THRESHOLD_TABLE[tsnrq], st.neg_snr_bias);
     let ivad = if vm_sum > tmp {
-        st.burstcount = add(st.burstcount, 1, ov);
+        st.burstcount = add(st.burstcount, 1);
         if st.burstcount > BURSTCOUNT_TABLE[tsnrq] {
             st.hangover = HANGOVER_TABLE[tsnrq];
         }
         true
     } else {
         st.burstcount = 0;
-        st.hangover = sub(st.hangover, 1, ov);
+        st.hangover = sub(st.hangover, 1);
         if st.hangover <= 0 {
             st.hangover = 0;
             false
@@ -366,26 +366,26 @@ pub(crate) fn vad2(farray: &[i16], st: &mut Vad2State, ov: &mut Flag) -> bool {
         st.ch_enrg_long_db = ch_enrg_db;
     } else {
         for i in 0..NUM_CHAN {
-            let tmp = abs_s(sub(st.ch_enrg_long_db[i], ch_enrg_db[i], ov));
-            ch_enrg_dev = add(ch_enrg_dev, tmp, ov);
+            let tmp = abs_s(sub(st.ch_enrg_long_db[i], ch_enrg_db[i]));
+            ch_enrg_dev = add(ch_enrg_dev, tmp);
         }
     }
 
-    let tmp = sub(st.tsnr, xt, ov);
+    let tmp = sub(st.tsnr, xt);
     let (alpha, one_m_alpha) = if tmp <= 0 || st.tsnr <= 0 {
         (HIGH_ALPHA, (32768 - HIGH_ALPHA as i32) as i16)
     } else if tmp > st.tsnr {
         (LOW_ALPHA, (32768 - LOW_ALPHA as i32) as i16)
     } else {
         let t = div_s(tmp, st.tsnr);
-        let t = mult(ALPHA_RANGE, t, ov);
-        let alpha = sub(HIGH_ALPHA, t, ov);
-        (alpha, sub(32767, alpha, ov))
+        let t = mult(ALPHA_RANGE, t);
+        let alpha = sub(HIGH_ALPHA, t);
+        (alpha, sub(32767, alpha))
     };
     for i in 0..NUM_CHAN {
-        let a = l_mult(one_m_alpha, ch_enrg_db[i], ov);
-        let b = l_mult(alpha, st.ch_enrg_long_db[i], ov);
-        st.ch_enrg_long_db[i] = round(l_add(a, b, ov), ov);
+        let a = l_mult(one_m_alpha, ch_enrg_db[i]);
+        let b = l_mult(alpha, st.ch_enrg_long_db[i]);
+        st.ch_enrg_long_db[i] = round(l_add(a, b));
     }
 
     let mut update_flag = false;
@@ -395,19 +395,19 @@ pub(crate) fn vad2(farray: &[i16], st: &mut Vad2State, ov: &mut Flag) -> bool {
             update_flag = true;
             st.update_cnt = 0;
         }
-    } else if l_sub(ltce, NOISE_FLOOR_CHAN[ss], ov) > 0
+    } else if l_sub(ltce, NOISE_FLOOR_CHAN[ss]) > 0
         && ch_enrg_dev < DEV_THLD
         && !p2a_flag
         && !st.ltp_flag
     {
-        st.update_cnt = add(st.update_cnt, 1, ov);
+        st.update_cnt = add(st.update_cnt, 1);
         if st.update_cnt >= UPDATE_CNT_THLD {
             update_flag = true;
             st.fupdate_flag = 1;
         }
     }
     if st.update_cnt == st.last_update_cnt {
-        st.hyster_cnt = add(st.hyster_cnt, 1, ov);
+        st.hyster_cnt = add(st.hyster_cnt, 1);
     } else {
         st.hyster_cnt = 0;
     }
@@ -424,10 +424,10 @@ pub(crate) fn vad2(farray: &[i16], st: &mut Vad2State, ov: &mut Flag) -> bool {
         for i in 0..NUM_CHAN {
             let l1 = l_shr(st.l_ch_enrg[i], tmp);
             let (hi, lo) = l_extract(l1);
-            let ltmp = mpy_32_16(hi, lo, CNE_SM_FAC, ov);
+            let ltmp = mpy_32_16(hi, lo, CNE_SM_FAC);
             let (hi, lo) = l_extract(st.l_ch_noise[i]);
-            let ltmp1 = mpy_32_16(hi, lo, ONE_MINUS_CNE_SM_FAC, ov);
-            st.l_ch_noise[i] = l_add(ltmp, ltmp1, ov);
+            let ltmp1 = mpy_32_16(hi, lo, ONE_MINUS_CNE_SM_FAC);
+            st.l_ch_noise[i] = l_add(ltmp, ltmp1);
             if st.l_ch_noise[i] <= MIN_NOISE_ENRG_0 {
                 st.l_ch_noise[i] = MIN_NOISE_ENRG_0;
             }
@@ -437,14 +437,14 @@ pub(crate) fn vad2(farray: &[i16], st: &mut Vad2State, ov: &mut Flag) -> bool {
 }
 
 /// `LTP_flag_update`: whether the open-loop pitch gain of the frame exceeds a mode threshold.
-pub(crate) fn ltp_flag_update(st: &mut Vad2State, mode: CodecMode, ov: &mut Flag) {
+pub(crate) fn ltp_flag_update(st: &mut Vad2State, mode: CodecMode) {
     let thresh = match mode {
         CodecMode::MR475 | CodecMode::MR515 => 18022,
         CodecMode::MR102 => 19660,
         _ => 21299,
     };
     let (hi, lo) = l_extract(st.l_r0);
-    let ltmp = mpy_32_16(hi, lo, thresh, ov);
+    let ltmp = mpy_32_16(hi, lo, thresh);
     st.ltp_flag = st.l_rmax > ltmp;
 }
 

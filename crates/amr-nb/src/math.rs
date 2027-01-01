@@ -2,7 +2,7 @@
 //! Bit-exact ports of opencore-amr 0.1.6 (Apache-2.0)
 //! `common/src/{inv_sqrt,log2,log2_norm,pow2,sqrt_l}.cpp`.
 
-use crate::basic_op::{Flag, l_msu, l_mult, l_shl, l_shr_r, norm_l};
+use crate::basic_op::{l_msu, l_mult, l_shl, l_shr_r, norm_l};
 use crate::tables::{INV_SQRT_TBL, LOG2_TBL, POW2_TBL, SQRT_L_TBL};
 
 /// `Inv_sqrt`: 1/sqrt(L_x), L_x > 0, result in Q30-ish as per the C code.
@@ -50,18 +50,18 @@ pub(crate) fn log2(l_x: i32) -> (i16, i16) {
 }
 
 /// `Pow2`: 2^(exponent.fraction).
-pub(crate) fn pow2(exponent: i16, fraction: i16, ov: &mut Flag) -> i32 {
-    let mut x = l_mult(fraction, 32, ov);
+pub(crate) fn pow2(exponent: i16, fraction: i16) -> i32 {
+    let mut x = l_mult(fraction, 32);
     let i = (((x >> 16) as i16) & 31) as usize;
     let a = ((x >> 1) & 0x7fff) as i16;
     x = (POW2_TBL[i] as i32) << 16;
     let tmp = POW2_TBL[i].wrapping_sub(POW2_TBL[i + 1]);
-    x = l_msu(x, tmp, a, ov);
+    x = l_msu(x, tmp, a);
     l_shr_r(x, 30i16.wrapping_sub(exponent))
 }
 
 /// `sqrt_l_exp`: returns `(sqrt, exp)`.
-pub(crate) fn sqrt_l_exp(l_x: i32, ov: &mut Flag) -> (i32, i16) {
+pub(crate) fn sqrt_l_exp(l_x: i32) -> (i32, i16) {
     if l_x <= 0 {
         return (0, 0);
     }
@@ -76,7 +76,7 @@ pub(crate) fn sqrt_l_exp(l_x: i32, ov: &mut Flag) -> (i32, i16) {
     let i = i as usize;
     let mut y = (SQRT_L_TBL[i] as i32) << 16;
     let tmp = SQRT_L_TBL[i].wrapping_sub(SQRT_L_TBL[i + 1]);
-    y = l_msu(y, tmp, a, ov);
+    y = l_msu(y, tmp, a);
     (y, e)
 }
 
@@ -137,15 +137,15 @@ mod vs_ref {
             assert_eq!(log2_norm(xn, n), (e, f), "Log2_norm({xn}, {n})");
 
             let (mut q, mut qc) = (0, 0);
-            let mut qo = false;
-            let r = sqrt_l_exp(x, &mut qo);
+            let qo = false;
+            let r = sqrt_l_exp(x);
             let c = unsafe { c_sqrt_l_exp(x, &mut q, &mut qc) };
             assert_eq!((r, qo), ((c, q), qc != 0), "sqrt_l_exp({x})");
 
             // Pow2 domain: exponent 0..=30, fraction 0..=32767.
             let (pe, pf) = ((g.u64() % 31) as i16, (g.i16() & 0x7fff));
-            let (mut po, mut pc) = (false, 0);
-            let r = pow2(pe, pf, &mut po);
+            let (po, mut pc) = (false, 0);
+            let r = pow2(pe, pf);
             let c = unsafe { Pow2(pe, pf, &mut pc) };
             assert_eq!((r, po), (c, pc != 0), "Pow2({pe}, {pf})");
         }

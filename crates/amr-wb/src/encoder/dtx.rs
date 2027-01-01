@@ -4,10 +4,9 @@
 use super::bits::Serial;
 use super::lpc::qisf_ns;
 use super::ops::*;
-use crate::basic_op::dot_product12;
-use crate::cnst::{L_FRAME12K8, M, RANDOM_INITSEED};
-use crate::enc_tables::EN_ADJUST;
-use crate::excitation::noise_gen_amrwb as random;
+use crate::cnst::{ISF_BITS_SID, L_FRAME12K8, M, RANDOM_INITSEED};
+use crate::dtx::cn_excitation;
+use crate::enc_tables::{EN_ADJUST, ISF_INIT};
 
 const DTX_HIST_SIZE: usize = 8;
 const DTX_ELAPSED_FRAMES_THRESH: i16 = 24 + 7 - 1;
@@ -33,40 +32,29 @@ pub(crate) struct DtxEncState {
 }
 
 impl DtxEncState {
-    pub(crate) fn new(isf_init: &[i16; M]) -> Self {
-        let mut s = Self {
-            isf_hist: [0; M * DTX_HIST_SIZE],
+    /// `dtx_enc_reset`.
+    pub(crate) fn new() -> Self {
+        Self {
+            isf_hist: core::array::from_fn(|i| ISF_INIT[i % M]),
             log_en_hist: [0; DTX_HIST_SIZE],
             hist_ptr: 0,
             log_en_index: 0,
-            cng_seed: 0,
-            dtx_hangover_count: 0,
-            dec_ana_elapsed_count: 0,
+            cng_seed: RANDOM_INITSEED,
+            dtx_hangover_count: DTX_HANG_CONST,
+            dec_ana_elapsed_count: 32767,
             d: [0; 28],
             sum_d: [0; DTX_HIST_SIZE],
-        };
-        s.reset(isf_init);
-        s
-    }
-
-    /// `dtx_enc_reset` (it zeroes `sumD[0..7]` only; `sumD[7]` is rewritten before it is read).
-    pub(crate) fn reset(&mut self, isf_init: &[i16; M]) {
-        self.hist_ptr = 0;
-        self.log_en_index = 0;
-        for h in self.isf_hist.as_chunks_mut::<M>().0 {
-            h.copy_from_slice(isf_init);
         }
-        self.cng_seed = RANDOM_INITSEED;
-        self.log_en_hist = [0; DTX_HIST_SIZE];
-        self.dtx_hangover_count = DTX_HANG_CONST;
-        self.dec_ana_elapsed_count = 32767;
-        self.d = [0; 28];
-        self.sum_d[..DTX_HIST_SIZE - 1].fill(0);
     }
 
     /// `dtx_enc`: the SID parameters (written to `prms`), the comfort-noise ISFs (`isf`) and
     /// excitation (`exc2`).
-    pub(crate) fn enc(&mut self, isf: &mut [i16; M], exc2: &mut [i16], prms: &mut Serial) {
+    pub(crate) fn enc(
+        &mut self,
+        isf: &mut [i16; M],
+        exc2: &mut [i16; L_FRAME12K8],
+        prms: &mut Serial,
+    ) {
         let mut log_en = 0i16;
         for &h in &self.log_en_hist {
             log_en = add(log_en, h);
@@ -83,7 +71,7 @@ impl DtxEncState {
         let mut indice = [0i16; 5];
         let isf_in = *isf;
         qisf_ns(&isf_in, isf, &mut indice);
-        for (k, n) in [6, 6, 6, 5, 5].into_iter().enumerate() {
+        for (k, n) in ISF_BITS_SID.into_iter().enumerate() {
             prms.parm(indice[k], n);
         }
         prms.parm(self.log_en_index, 6);
@@ -92,21 +80,7 @@ impl DtxEncState {
         let log_en = mult(shl(self.log_en_index, 15 - 6), 12483);
         let log_en_int_e = add(shr(log_en, 10), 16 - 1);
         let log_en_int_m = shl(log_en & 0x3ff, 5);
-        let level32 = pow2(log_en_int_e, log_en_int_m);
-        let exp0 = norm_l(level32);
-        let level = extract_h(l_shl(level32, exp0));
-        let exp0 = sub(15, exp0);
-        for v in exc2[..L_FRAME12K8].iter_mut() {
-            *v = shr(random(&mut self.cng_seed), 4);
-        }
-        let mut exp = 0;
-        let mut ener32 = dot_product12(&exc2[..L_FRAME12K8], &exc2[..L_FRAME12K8], &mut exp);
-        isqrt_n(&mut ener32, &mut exp);
-        let gain = mult(level, extract_h(ener32));
-        let exp = add(add(exp0, exp), 4);
-        for v in exc2[..L_FRAME12K8].iter_mut() {
-            *v = shl(mult(*v, gain), exp);
-        }
+        cn_excitation(pow2(log_en_int_e, log_en_int_m), &mut self.cng_seed, exc2);
     }
 
     /// `dtx_buffer`: stores the frame's ISFs and log energy of `enr` (residual, `L_FRAME12K8`).
@@ -276,7 +250,6 @@ fn aver_isf_history(
 mod vs_ref {
     use super::*;
     use crate::testutil::Rng;
-    use ref26173_sys::with_ref;
 
     use ref26173_sys::{
         refwb_dtx_buffer, refwb_dtx_enc, refwb_dtx_enc_exit, refwb_dtx_enc_init,
@@ -290,15 +263,14 @@ mod vs_ref {
     fn dtx_enc_matches_reference() {
         let mut r = Rng::new(61);
         for seq in 0..40u64 {
-            let isf_init = crate::enc_tables::ISF_INIT;
-            let mut st = DtxEncState::new(&isf_init);
+            let mut st = DtxEncState::new();
             let mut c: *mut DtxEncState = std::ptr::null_mut();
             // SAFETY: init allocates the state; sumD[7] is uninitialised in the C (never read
             // before written): aligned here for the state comparison.
-            with_ref(|| unsafe {
-                refwb_dtx_enc_init((&raw mut c).cast(), isf_init.as_ptr());
+            unsafe {
+                refwb_dtx_enc_init((&raw mut c).cast(), ISF_INIT.as_ptr());
                 (*c).sum_d[7] = st.sum_d[7];
-            });
+            };
             let mut base: [i16; M] = std::array::from_fn(|i| 400 + 800 * i as i16);
             for call in 0..300u64 {
                 let spread = if seq % 2 == 0 { 30 } else { 600 };
@@ -327,12 +299,13 @@ mod vs_ref {
                     st.enc(&mut isf, &mut exc, &mut s);
                 }
                 // SAFETY: a live state; 16 ISFs, 256 samples, 35 SID bits.
-                with_ref(|| unsafe {
+                unsafe {
                     refwb_tx_dtx_handler(c.cast(), vad, &mut mc);
                     refwb_dtx_buffer(c.cast(), isfc.as_mut_ptr(), enr, mode);
                     if sid {
                         let mut p = cbits.as_mut_ptr();
                         refwb_dtx_enc(c.cast(), isfc.as_mut_ptr(), excc.as_mut_ptr(), &mut p);
+                        cbits = cbits.map(|b| (b > 0) as i16);
                     }
                     assert_eq!(m, mc, "tx_dtx_handler {seq} {call}");
                     assert_eq!(
@@ -341,10 +314,10 @@ mod vs_ref {
                         "dtx_enc {seq} {call}"
                     );
                     assert_eq!(st, *c, "dtx_encState {seq} {call}");
-                });
+                };
             }
             // SAFETY: frees the state from init.
-            with_ref(|| unsafe { refwb_dtx_enc_exit((&raw mut c).cast()) });
+            unsafe { refwb_dtx_enc_exit((&raw mut c).cast()) };
         }
     }
 }

@@ -6,7 +6,6 @@
     clippy::too_many_arguments
 )]
 
-use crate::basic_op::Flag;
 use crate::cnst::{CodecMode, L_SUBFR};
 use crate::encoder::gain_q::qua_gain;
 use crate::encoder::gain_q::{
@@ -18,11 +17,9 @@ use crate::encoder::vs_ref::refc::*;
 use crate::encoder::vs_ref::*;
 use crate::gains::GcPredState;
 use crate::testutil::{N, Rng};
-use ref26073_sys::lock;
 
 #[test]
 fn g_code_vs_ref() {
-    let _l = lock();
     let mut g = Rng::new(1);
     for _ in 0..N {
         let mut xn2 = [0i16; L_SUBFR];
@@ -171,7 +168,7 @@ pub(crate) fn gain_in(g: &mut Rng) -> GainIn {
 }
 
 pub(crate) fn qua_gain_rust(x: &GainIn) -> [i16; 5] {
-    let (mut gp, mut gc, mut q1, mut q2, mut ov) = (0, 0, 0, 0, false);
+    let (mut gp, mut gc, mut q1, mut q2) = (0, 0, 0, 0);
     let i = qua_gain(
         x.mode,
         x.exp_gcode0,
@@ -183,9 +180,7 @@ pub(crate) fn qua_gain_rust(x: &GainIn) -> [i16; 5] {
         &mut gc,
         &mut q1,
         &mut q2,
-        &mut ov,
     );
-    let _ = ov;
     [i, gp, gc, q1, q2]
 }
 
@@ -213,7 +208,6 @@ pub(crate) fn qua_gain_c(x: &GainIn) -> [i16; 5] {
 
 #[test]
 fn q_gain_code_vs_ref() {
-    let _l = lock();
     let mut g = Rng::new(2);
     for _ in 0..N {
         let mode = if g.u64() & 1 == 0 {
@@ -226,8 +220,8 @@ fn q_gain_code_vs_ref() {
         let gain0 = g.i16();
         let (mut gc, mut a, mut b) = (gain0, 0, 0);
         let ci = unsafe { ref_q_gain_code(mode as i32, exp, frac, &mut gc, &mut a, &mut b) };
-        let (mut gr, mut ra, mut rb, mut ov): (i16, i16, i16, Flag) = (gain0, 0, 0, false);
-        let ri = q_gain_code(mode, exp, frac, &mut gr, &mut ra, &mut rb, &mut ov);
+        let (mut gr, mut ra, mut rb): (i16, i16, i16) = (gain0, 0, 0);
+        let ri = q_gain_code(mode, exp, frac, &mut gr, &mut ra, &mut rb);
         assert_eq!(
             (ri, gr, ra, rb),
             (ci, gc, a, b),
@@ -292,7 +286,7 @@ fn mr475_gain_quant_vs_ref() {
             past_qua_en: pred[..4].try_into().unwrap(),
             past_qua_en_mr122: pred[4..].try_into().unwrap(),
         };
-        let (mut r, mut ov) = ([0i16; 4], false);
+        let mut r = [0i16; 4];
         let ri = {
             let [p0, c0, p1, c1] = &mut r;
             mr475_gain_quant(
@@ -315,7 +309,6 @@ fn mr475_gain_quant_vs_ref() {
                 c0,
                 p1,
                 c1,
-                &mut ov,
             )
         };
         let (mut c, mut o, mut cp) = ([0i16; 4], 0, pred);
@@ -351,7 +344,6 @@ fn mr475_gain_quant_vs_ref() {
             .chain(&st.past_qua_en_mr122)
             .copied()
             .collect();
-        let _ = (ov, o);
         assert_eq!(
             (ri, r, &rs[..]),
             (ci, c, &cp[..]),
@@ -372,7 +364,6 @@ fn mr475_gain_quant_vs_ref() {
 /// equal, the first wins), random adaptation state, residual, excitation and innovation.
 #[test]
 fn mr795_gain_quant_vs_ref() {
-    let _l = ref26073_sys::lock();
     let mut g = Rng::new(29);
     let (mut ties, mut sat, mut unfilt) = (0, 0, 0);
     for n in 0..N {
@@ -419,7 +410,7 @@ fn mr795_gain_quant_vs_ref() {
         let gain_pit = (g.u64() % 32768) as i16;
         let (ece, fce) = ((g.u64() % 30) as i16 - 5, (g.u64() % 32768) as i16);
         let (cgf, cge) = ((g.u64() % 32768) as i16, (g.u64() % 30) as i16 - 5);
-        let (mut r, mut ana, mut pos, mut ov) = ([gain_pit, 0, 0, 0], [0i16; 2], 0, false);
+        let (mut r, mut ana, mut pos) = ([gain_pit, 0, 0, 0], [0i16; 2], 0);
         {
             let [gp, gc, q1, q2] = &mut r;
             mr795_gain_quant(
@@ -442,7 +433,6 @@ fn mr795_gain_quant_vs_ref() {
                 q2,
                 &mut ana,
                 &mut pos,
-                &mut ov,
             );
         }
         let (mut c, mut cana, mut cv) = ([gain_pit, 0, 0, 0], [0i16; 2], v);
@@ -475,7 +465,6 @@ fn mr795_gain_quant_vs_ref() {
             );
         }
         sat += ref26073_sys::overflow() as usize;
-        let _ = ov;
         assert_eq!((r, ana, &st), (c, cana, &cst), "{:?} {:?}", x.frac, x.exp);
     }
     assert!(
@@ -510,9 +499,9 @@ fn calc_filt_energies_vs_ref() {
         }
         let mode = mode_of(&mut g);
         let gc: [i16; 4] = std::array::from_fn(|_| g.i16());
-        let (mut rf, mut re, mut rcf, mut rce, mut ov) = ([0i16; 5], [0i16; 5], 0, 0, false);
+        let (mut rf, mut re, mut rcf, mut rce) = ([0i16; 5], [0i16; 5], 0, 0);
         calc_filt_energies(
-            mode, &v[0], &v[1], &v[2], &v[3], &gc, &mut rf, &mut re, &mut rcf, &mut rce, &mut ov,
+            mode, &v[0], &v[1], &v[2], &v[3], &gc, &mut rf, &mut re, &mut rcf, &mut rce,
         );
         let (mut cf, mut ce, mut ccf, mut cce, mut o, mut cv, mut cg) =
             ([0i16; 5], [0i16; 5], 0, 0, 0, v, gc);
@@ -533,7 +522,6 @@ fn calc_filt_energies_vs_ref() {
             )
         };
         sat += (o != 0) as usize;
-        let _ = ov;
         assert_eq!((rf, re, rcf, rce), (cf, ce, ccf, cce), "{mode:?} {v:?}");
     }
     assert!(sat > N / 8, "saturating: {sat}");
@@ -569,11 +557,10 @@ fn mr795_search_matches_loop() {
         }
         let gcode0 = (g.u64() % 32768) as i16;
         let gp: [i16; 3] = std::array::from_fn(|_| (g.u64() % 32768) as i16);
-        let mut ov = false;
-        let want = mr795_search_c(&coeff, &coeff_lo, &l_tmp0, gcode0, &gp, &mut ov);
+        let want = mr795_search_c(&coeff, &coeff_lo, &l_tmp0, gcode0, &gp);
         match crate::simd::mr795_search(&coeff, &coeff_lo, &l_tmp0, gcode0, &gp) {
             Some(k) => {
-                assert_eq!((k, ov), (want, false), "{coeff:?} {l_tmp0:?}");
+                assert_eq!(k, want, "{coeff:?} {l_tmp0:?}");
                 if class == 2 {
                     assert_eq!(k, 0);
                 }

@@ -1,8 +1,17 @@
 # amr-nb
 
-A pure-Rust AMR-NB speech codec (3GPP TS 26.073): encoder, decoder, discontinuous transmission
-with VAD option 1 or 2, and RFC 4867 packing (`.amr` files, RTP payloads octet-aligned and
-bandwidth-efficient). Ported from opencore-amr 0.1.6.
+AMR-NB (Adaptive Multi-Rate narrowband) speech codec in pure Rust: encoder and decoder for `.amr`
+files, RTP streams (VoIP, telephony) and the audio samples of 3GP or MP4 files, at 8 kHz.
+Bit-exact with 3GPP TS 26.073, faster than opencore-amr's C on x86-64, no dependencies, `no_std`
+with `alloc`.
+
+Use it instead of binding opencore-amr (`libopencore-amrnb`, FFmpeg's `libopencore_amrnb`), from
+which it is ported. Not for music; where nothing has to speak AMR, Opus is the better codec.
+
+| Your data | Crate |
+|---|---|
+| 8 kHz AMR (amrnb): `.amr` starting `#!AMR\n`, RTP `AMR/8000`, MP4 `samr` | `amr-nb` |
+| 16 kHz AMR-WB (amrwb): `.awb` starting `#!AMR-WB\n`, RTP `AMR-WB/16000`, MP4 `sawb` | [`amr-wb`](https://crates.io/crates/amr-wb) |
 
 ```rust
 use amr_nb::{Decoder, Dtx, Encoder, L_FRAME, Mode, rfc4867};
@@ -21,12 +30,23 @@ fn main() -> Result<(), rfc4867::Error> {
     let mut dec = Decoder::new();
     let mut out = [0i16; L_FRAME];
     for frame in rfc4867::read_storage(&amr)? {
-        let f = frame?; // examples/amr.rs conceals other codecs' frames instead
-        dec.decode_frame(&f, &mut out);
+        // A damaged frame is concealed like a lost one (`?` would lose the audio before it) and
+        // reported: reading goes on at the next frames that fit.
+        let frame = frame.unwrap_or_else(|e| {
+            eprintln!("{e}");
+            rfc4867::Frame::no_data()
+        });
+        dec.decode_frame(&frame, &mut out); // 20 ms in `out`
     }
     Ok(())
 }
 ```
+
+Input at another rate must be resampled first and mixed to mono, for example with
+[`sample-rate`](https://crates.io/crates/sample-rate)'s `convert`; `as_chunks` drops a last partial
+frame (pad it with zeros to keep it). RTP payloads, octet-aligned and bandwidth-efficient:
+`rfc4867::read_rtp` and `write_rtp`. A packet that didn't arrive: decode `Frame::no_data()` for each
+of its frames.
 
 Frames without a file around them (a 3GP or MP4 sample, a protocol of your own):
 `rfc4867::read_frames` and `write_frames`; `frame_len` gives a frame's size from its first octet.
@@ -43,7 +63,7 @@ Measured, with the recipe that reproduces each number, in
   252,063 frames), also through `.amr` storage and both RTP packings; encoder 199/199 per law
   (no DTX, mode switching, DTX with VAD option 1 and 2); frame sync 3,840/3,840, bit sync 24/24.
 - **Differentially tested against the TS 26.073 reference C**: its basic operators, math and
-  encoder and decoder functions one by one, the whole encoder (80 synthetic signals × 500
+  encoder and decoder functions one by one, the whole encoder (120 synthetic signals × 500
   frames) and the whole decoder (20 × 2,000 random frames of every receive type), bit-exact.
   Fuzzed against it as well: the decoder target found one defect the port had inherited from
   opencore (fixed); after the fix, one-hour runs of the decoder and encoder targets (1.18 M and
@@ -65,8 +85,8 @@ Measured, with the recipe that reproduces each number, in
 Single channel. RTP without interleaving, CRCs or robust sorting (the SDP defaults); `.amr`
 files without the multi-channel header. Frame types 9–14 (other codecs' SID, reserved) are
 reported as errors. The same output on every target (tested: x86-64, aarch64, and 32-bit x86
-without SSE2, where the one float expression takes the C's integer form). Needs Rust 1.88 or
-later.
+without SSE2, where the one float expression takes the C's integer form); builds for
+`wasm32-unknown-unknown`. Needs Rust 1.88 or later.
 
 `no_std` (with `alloc`) without the default feature `std`: `default-features = false`, the output
 the same. `std` only adds the run-time AVX2 detection on x86-64; without it, AVX2 is used where

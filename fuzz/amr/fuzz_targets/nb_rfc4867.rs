@@ -41,8 +41,8 @@ fn storage(file: &[u8]) {
                 check_frame(&f);
                 ok.push(f);
             }
-            Err(Error::UnsupportedFrameType(9..=11)) => {}
-            Err(Error::UnsupportedFrameType(12..=14) | Error::Truncated) => ended = true,
+            Err(Error::UnsupportedFrameType(9..=14)) => {} // skipped, or resynced after
+            Err(Error::Truncated) => ended = true,
             Err(e) => panic!("unexpected {e:?}"),
         }
     }

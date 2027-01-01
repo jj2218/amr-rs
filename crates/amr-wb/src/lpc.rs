@@ -126,6 +126,16 @@ pub(crate) fn dpisf_2s_36b(
     reorder_isf(isf_q, ISF_GAP);
 }
 
+/// The stability factor (Q15) from the distance between the frame's ISFs and the last ones.
+pub(crate) fn isf_stability(isf: &[i16; M], isfold: &[i16; M]) -> i16 {
+    let l = (0..M - 1).fold(0, |l, i| {
+        let t = sub_int16(isf[i], isfold[i]);
+        mac_16by16_to_int32(l, t, t)
+    });
+    let t = mult_int16(extract_h(shl_int32(l, 8)), 26214);
+    shl_int16(sub_int16(20480, t), 1).max(0)
+}
+
 /// `Disf_ns`: comfort-noise (SID) ISF dequantisation.
 pub(crate) fn disf_ns(indice: &[i16; 5], isf_q: &mut [i16; M]) {
     let ix = |k: usize| indice[k] as usize;

@@ -287,7 +287,6 @@ pub(crate) mod vs_ref {
     use super::*;
     use crate::encoder::filters::vs_ref::signal;
     use crate::testutil::Rng;
-    use ref26173_sys::with_ref;
 
     use ref26173_sys::{refwb_ACELP_2t64_fx, refwb_cor_h_x};
 
@@ -325,22 +324,20 @@ pub(crate) mod vs_ref {
             cor_h_x(&h, &x, &mut dn);
             let (mut code, mut y, mut ix) = ([0i16; L_SUBFR], [0i16; L_SUBFR], 0i16);
             let (mut codec, mut yc, mut ixc) = ([0i16; L_SUBFR], [0i16; L_SUBFR], 0i16);
-            with_ref(|| {
-                // SAFETY: 64-sample vectors, one index.
-                unsafe {
-                    refwb_cor_h_x(h.as_mut_ptr(), x.as_mut_ptr(), dnc.as_mut_ptr());
-                    assert_eq!(dn, dnc, "cor_h_x {n}");
-                    acelp_2t64_fx(&mut dn, &cn, &h, &mut code, &mut y, &mut ix);
-                    refwb_ACELP_2t64_fx(
-                        dnc.as_mut_ptr(),
-                        cn.as_mut_ptr(),
-                        h.as_mut_ptr(),
-                        codec.as_mut_ptr(),
-                        yc.as_mut_ptr(),
-                        &mut ixc,
-                    );
-                }
-            });
+            // SAFETY: 64-sample vectors, one index.
+            unsafe {
+                refwb_cor_h_x(h.as_mut_ptr(), x.as_mut_ptr(), dnc.as_mut_ptr());
+                assert_eq!(dn, dnc, "cor_h_x {n}");
+                acelp_2t64_fx(&mut dn, &cn, &h, &mut code, &mut y, &mut ix);
+                refwb_ACELP_2t64_fx(
+                    dnc.as_mut_ptr(),
+                    cn.as_mut_ptr(),
+                    h.as_mut_ptr(),
+                    codec.as_mut_ptr(),
+                    yc.as_mut_ptr(),
+                    &mut ixc,
+                );
+            }
             assert_eq!(
                 (dn, code, y, ix),
                 (dnc, codec, yc, ixc),

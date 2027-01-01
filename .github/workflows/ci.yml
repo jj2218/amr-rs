@@ -19,3 +19,15 @@ jobs:
       - uses: extractions/setup-just@v4
       - run: just rules fmt-check msrv lint-lib
       - run: bash scripts/package-test.sh
+  # The package's tests, golden outputs included, where the oracles don't run.
+  platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - run: bash scripts/package-test.sh
+        shell: bash

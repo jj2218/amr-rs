@@ -8,7 +8,7 @@ use crate::bits::Bits;
 use crate::cnst::*;
 use crate::dtx::{DtxDecState, SPEECH};
 use crate::excitation::*;
-use crate::gains::{GainMem, PBUF2, dec_gain2_amr_wb, dec_gain2_amr_wb_init};
+use crate::gains::{GainMem, dec_gain2_amr_wb};
 use crate::lpc::*;
 use crate::synthesis::{SynthState, synthesis_amr_wb};
 use crate::tables::*;
@@ -44,35 +44,34 @@ pub(crate) struct State {
 
 impl State {
     fn new() -> Self {
-        let mut st = Self {
+        Self {
             old_exc: [0; OLD_EXC],
-            ispold: [0; M],
-            isfold: [0; M],
-            isf_buf: [0; L_MEANBUF * M],
+            ispold: ISP_INIT,
+            isfold: ISF_INIT,
+            isf_buf: core::array::from_fn(|i| ISF_INIT[i % M]),
             past_isfq: [0; M],
             tilt_code: 0,
-            q_old: 0,
-            qsubfr: [0; 4],
+            q_old: Q_MAX,
+            qsubfr: [Q_MAX; 4],
             l_gc_thres: 0,
-            syn: SynthState::default(),
-            seed: 0,
-            old_t0: 0,
-            lag_hist: [0; 5],
-            dec_gain: [0; 23],
-            seed3: 0,
+            syn: SynthState::new(),
+            seed: RANDOM_INITSEED,
+            old_t0: 64,
+            lag_hist: [64; 5],
+            dec_gain: GainMem::new(),
+            seed3: RANDOM_INITSEED,
             disp_mem: [0; 8],
             prev_bfi: false,
             state: 0,
             first_frame: true,
-            dtx: DtxDecState::new(&ISF_INIT),
+            dtx: DtxDecState::new(),
             vad_hist: 0,
-        };
-        st.reset(true);
-        st
+        }
     }
 
-    /// `pvDecoder_AmrWb_Reset`.
-    fn reset(&mut self, reset_all: bool) {
+    /// `pvDecoder_AmrWb_Reset(st, 0)`: the excitation and its predictors, after a comfort-noise
+    /// frame.
+    fn reset_excitation(&mut self) {
         self.old_exc.fill(0);
         self.past_isfq.fill(0);
         self.old_t0 = 64;
@@ -82,25 +81,6 @@ impl State {
         self.disp_mem.fill(0);
         self.q_old = Q_MAX;
         self.qsubfr = [Q_MAX; 4];
-        if reset_all {
-            dec_gain2_amr_wb_init(&mut self.dec_gain);
-            self.syn = SynthState {
-                seed2: RANDOM_INITSEED,
-                ..SynthState::default()
-            };
-            init_lagconc(&mut self.lag_hist);
-            self.ispold = ISP_INIT;
-            self.isfold = ISF_INIT;
-            for b in self.isf_buf.as_chunks_mut::<M>().0 {
-                b.copy_from_slice(&ISF_INIT);
-            }
-            self.seed = RANDOM_INITSEED;
-            self.seed3 = RANDOM_INITSEED;
-            self.state = 0;
-            self.prev_bfi = false;
-            self.dtx.reset(&ISF_INIT);
-            self.vad_hist = 0;
-        }
     }
 
     /// `pvDecoder_AmrWb`: one frame of `mode` (the previous mode for NO_DATA/lost frames).
@@ -174,7 +154,7 @@ impl State {
                     bfi,
                 );
             }
-            self.reset(false);
+            self.reset_excitation();
             self.isfold = isf;
             self.prev_bfi = bfi;
             self.dtx.dtx_global_state = new_dtx_state;
@@ -189,7 +169,7 @@ impl State {
         // ISFs
         let mut ind = [0i16; 8];
         if nb_bits > NBBITS_7K {
-            for (k, n) in [8, 8, 6, 7, 7, 5, 5].into_iter().enumerate() {
+            for (k, n) in ISF_BITS_46.into_iter().enumerate() {
                 ind[k] = prms.parm(n);
             }
             dpisf_2s_46b(
@@ -201,12 +181,9 @@ impl State {
                 bfi,
             );
         } else {
-            ind[0] = prms.parm(8);
-            ind[1] = prms.parm(8);
-            ind[2] = prms.parm(14);
-            ind[3] = ind[2] & 0x007F;
-            ind[2] >>= 7;
-            ind[4] = prms.parm(6);
+            for (k, n) in ISF_BITS_36.into_iter().enumerate() {
+                ind[k] = prms.parm(n);
+            }
             dpisf_2s_36b(
                 &ind,
                 &mut isf,
@@ -226,14 +203,7 @@ impl State {
         self.ispold = ispnew;
 
         // stability factor from the ISF distance to the previous frame
-        let mut l = 0i32;
-        for i in 0..M - 1 {
-            let t = sub_int16(isf[i], self.isfold[i]);
-            l = mac_16by16_to_int32(l, t, t);
-        }
-        let t = extract_h(shl_int32(l, 8));
-        let t = mult_int16(t, 26214);
-        let stab_fac = shl_int16(20480i16.wrapping_sub(t), 1).max(0);
+        let stab_fac = isf_stability(&isf, &self.isfold);
         let isf_tmp = self.isfold;
         self.isfold = isf;
         crate::stages::mark(crate::stages::D_PARAMS);
@@ -244,59 +214,11 @@ impl State {
         let mut excp = [0i16; L_SUBFR];
         let mut sub_exc2 = [0i16; L_SUBFR];
         for (sf, i_subfr) in (0..L_FRAME12K8).step_by(L_SUBFR).enumerate() {
-            // pitch lag
-            let pit_flag = if i_subfr == 2 * L_SUBFR && nb_bits > NBBITS_7K {
-                0
-            } else {
-                i_subfr
-            };
-            let (mut t0, mut t0_frac);
-            if pit_flag == 0 {
-                if nb_bits <= NBBITS_9K {
-                    let index = prms.parm(8);
-                    if index < (PIT_FR1_8B - PIT_MIN) * 2 {
-                        t0 = PIT_MIN + (index >> 1);
-                        t0_frac = sub_int16(index, shl_int16(sub_int16(t0, PIT_MIN), 1));
-                        t0_frac = shl_int16(t0_frac, 1);
-                    } else {
-                        t0 = add_int16(index, PIT_FR1_8B - (PIT_FR1_8B - PIT_MIN) * 2);
-                        t0_frac = 0;
-                    }
-                } else {
-                    let mut index = prms.parm(9);
-                    if index < (PIT_FR2 - PIT_MIN) * 4 {
-                        t0 = PIT_MIN + (index >> 2);
-                        t0_frac = sub_int16(index, shl_int16(sub_int16(t0, PIT_MIN), 2));
-                    } else if index < ((PIT_FR2 - PIT_MIN) << 2) + ((PIT_FR1_9B - PIT_FR2) << 1) {
-                        index -= (PIT_FR2 - PIT_MIN) << 2;
-                        t0 = PIT_FR2 + (index >> 1);
-                        t0_frac = sub_int16(index, shl_int16(sub_int16(t0, PIT_FR2), 1));
-                        t0_frac = shl_int16(t0_frac, 1);
-                    } else {
-                        t0 = add_int16(
-                            index,
-                            PIT_FR1_9B - (PIT_FR2 - PIT_MIN) * 4 - (PIT_FR1_9B - PIT_FR2) * 2,
-                        );
-                        t0_frac = 0;
-                    }
-                }
-                t0_min = (t0 - 8).max(PIT_MIN);
-                if t0_min + 15 > PIT_MAX as i16 {
-                    t0_min = PIT_MAX as i16 - 15;
-                }
-            } else if nb_bits <= NBBITS_9K {
-                let index = prms.parm(5);
-                t0 = t0_min + (index >> 1);
-                t0_frac = sub_int16(index, shl_int16(t0 - t0_min, 1));
-                t0_frac = shl_int16(t0_frac, 1);
-            } else {
-                let index = prms.parm(6);
-                t0 = t0_min + (index >> 2);
-                t0_frac = sub_int16(index, shl_int16(t0 - t0_min, 2));
-            }
+            let absolute = sf == 0 || sf == 2 && nb_bits > NBBITS_7K;
+            let (mut t0, mut t0_frac) = pitch_lag(&mut prms, nb_bits, absolute, &mut t0_min);
             if bfi {
                 lagconceal(
-                    &self.dec_gain[PBUF2..],
+                    &self.dec_gain.pbuf2,
                     &self.lag_hist,
                     &mut t0,
                     self.old_t0,
@@ -334,21 +256,7 @@ impl State {
             } else if nb_bits <= NBBITS_7K {
                 dec_acelp_2p_in_64(prms.parm(12), &mut code);
             } else {
-                let (widths, nbbits): (&[usize], i16) = if nb_bits <= NBBITS_9K {
-                    (&[5, 5, 5, 5], 20)
-                } else if nb_bits <= NBBITS_12K {
-                    (&[9, 9, 9, 9], 36)
-                } else if nb_bits <= NBBITS_14K {
-                    (&[13, 13, 9, 9], 44)
-                } else if nb_bits <= NBBITS_16K {
-                    (&[13, 13, 13, 13], 52)
-                } else if nb_bits <= NBBITS_18K {
-                    (&[2, 2, 2, 2, 14, 14, 14, 14], 64)
-                } else if nb_bits <= NBBITS_20K {
-                    (&[10, 10, 2, 2, 10, 10, 14, 14], 72)
-                } else {
-                    (&[11, 11, 11, 11, 11, 11, 11, 11], 88)
-                };
+                let (nbbits, widths) = codebook_4t(nb_bits);
                 for (k, &n) in widths.iter().enumerate() {
                     ind[k] = prms.parm(n);
                 }
@@ -500,6 +408,39 @@ impl State {
     }
 }
 
+/// The pitch lag of a subframe (integer part, quarters): absolute, or relative to `t0_min`,
+/// which an absolute one moves for the next subframe.
+fn pitch_lag(prms: &mut Bits, nb_bits: i16, absolute: bool, t0_min: &mut i16) -> (i16, i16) {
+    let (quarter, half) = (|i: i16| (i >> 2, i & 3), |i: i16| (i >> 1, (i & 1) << 1));
+    let low_rate = nb_bits <= NBBITS_9K;
+    if !absolute {
+        let (d, frac) = if low_rate {
+            half(prms.parm(5))
+        } else {
+            quarter(prms.parm(6))
+        };
+        return (*t0_min + d, frac);
+    }
+    // quarter steps from PIT_MIN (not at the low rates), half steps from `t2`, whole ones from `t1`
+    let (n, t2, t1) = if low_rate {
+        (8, PIT_MIN, PIT_FR1_8B)
+    } else {
+        (9, PIT_FR2, PIT_FR1_9B)
+    };
+    let i = prms.parm(n);
+    let i2 = (t2 - PIT_MIN) * 4;
+    let i1 = i2 + (t1 - t2) * 2;
+    let (base, (d, frac)) = if i < i2 {
+        (PIT_MIN, quarter(i))
+    } else if i < i1 {
+        (t2, half(i - i2))
+    } else {
+        (t1, (i - i1, 0))
+    };
+    *t0_min = lag_range_start(base + d);
+    (base + d, frac)
+}
+
 /// The ISFs of subframe `j`: `isf_old` and `isf` mixed by `INTERPOL_FRAC[j]` (the 16 low ISFs
 /// of the 6.60 kbit/s and DTX high band).
 fn interp_hf_isf(isf_old: &[i16; M], isf: &[i16; M], j: usize, hf_isf: &mut [i16; M16K]) {
@@ -509,57 +450,21 @@ fn interp_hf_isf(isf_old: &[i16; M], isf: &[i16; M], j: usize, hf_isf: &mut [i16
     }
 }
 
-const MODE_24K: usize = 8;
-
-/// `dhf_test`: whether the first `nparms` bits of `bits` equal the decoder homing frame.
-fn dhf_test(bits: &[i16], mode: usize, nparms: i16) -> bool {
+/// `dhf_test`: whether the first `n` bits of `bits` are those of `mode`'s decoder homing frame.
+/// At 23.85 kbit/s, whatever `n`, the whole frame but the high-band gains, as the C (its mask
+/// takes one bit more at the second).
+fn dhf_test(bits: &[i16], mode: usize, n: i16) -> bool {
     const DHF: [&[i16]; 9] = [
         &DFH_M7K, &DFH_M9K, &DFH_M12K, &DFH_M14K, &DFH_M16K, &DFH_M18K, &DFH_M20K, &DFH_M23K,
         &DFH_M24K,
     ];
-    let dhf = DHF[mode];
-    let mut prms = Bits::new(bits);
-    let mut param = [0i16; 32];
-    let mut i = 0usize;
-    let shift;
-    if mode != MODE_24K {
-        let mut j = 0i16;
-        while nparms - 15 > j {
-            param[i] = prms.parm(15);
-            j += 15;
-            i += 1;
-        }
-        let tmp = nparms - j;
-        param[i] = prms.parm(tmp as usize);
-        shift = 15 - tmp;
-        param[i] = shl_int16(param[i], shift);
+    // 15 bits per word, the first one highest
+    let same = |k: usize| (bits[k] != 0) == (DHF[mode][k / 15] >> (14 - k % 15) & 1 != 0);
+    if mode == Mode::MD2385 as usize {
+        (0..473).all(|k| matches!(k, 152..=155 | 257..=261 | 367..=370) || same(k))
     } else {
-        for (k, p) in param.iter_mut().enumerate().take(31) {
-            *p = prms.parm(15);
-            match k {
-                10 => *p &= 0x61FF,
-                17 => *p &= 0xE0FFu16 as i16, // the value has 15 bits: the same as the C's int mask
-                24 => *p &= 0x7F0F,
-                _ => {}
-            }
-        }
-        param[31] = shl_int16(prms.parm(8), 7);
-        i = 31;
-        shift = 0;
+        (0..n as usize).all(same)
     }
-    let n = i;
-    let mut j = 0i16;
-    let mut i = 0;
-    while i < n {
-        j = param[i] ^ dhf[i];
-        if j != 0 {
-            break;
-        }
-        i += 1;
-    }
-    let mask = shl_int16(0x7fff >> shift, shift);
-    j |= param[i] ^ (dhf[i] & mask);
-    j == 0
 }
 
 /// AMR-WB decoder: one 20 ms frame of serial bits to 320 samples at 16 kHz.
@@ -567,6 +472,21 @@ fn dhf_test(bits: &[i16], mode: usize, nparms: i16) -> bool {
 /// The frame loop of the TS 26.173 reference decoder: NO_DATA and lost frames reuse the last
 /// mode, decoder homing frames reset the decoder (and output the encoder homing pattern), and
 /// the output is 14-bit (the 2 LSBs cleared).
+///
+/// Nothing received for a frame's 20 ms, whether the packet was lost or the sender paused (DTX):
+/// decode [`Frame::no_data()`](crate::rfc4867::Frame::no_data); the decoder conceals the loss or
+/// goes on with the comfort noise. Damaged bits: [`RxFrameType::SpeechBad`].
+///
+/// ```
+/// use amr_wb::{Decoder, Dtx, Encoder, L_FRAME, Mode, rfc4867::Frame};
+///
+/// let mut dec = Decoder::new();
+/// let mut pcm = [0i16; L_FRAME];
+/// let received = Encoder::new(Dtx::Off).encode(Mode::MD1265, &pcm);
+/// dec.decode_frame(&received, &mut pcm);
+/// // The next frame was lost in transit: conceal it.
+/// dec.decode_frame(&Frame::no_data(), &mut pcm);
+/// ```
 #[derive(Clone)]
 pub struct Decoder {
     st: Box<State>,
@@ -602,7 +522,10 @@ impl Decoder {
 
     /// Back to the initial state.
     pub fn reset(&mut self) {
-        *self = Self::new();
+        *self.st = State::new();
+        self.mode_old = Mode::MD66;
+        self.reset_flag = false;
+        self.reset_flag_old = true;
     }
 
     /// Decodes one frame as [`crate::rfc4867`] reads it or the encoder gives it:
@@ -657,7 +580,7 @@ impl Decoder {
             self.reset_flag = dhf_test(bits, mode as usize, AMR_WB_COMPRESSED[mode as usize]);
         }
         if self.reset_flag {
-            self.st.reset(true);
+            *self.st = State::new();
         }
         self.reset_flag_old = self.reset_flag;
         crate::stages::mark(crate::stages::D_TAIL);

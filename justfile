@@ -24,23 +24,20 @@ fmt-check:
     cargo fmt --all --check
     for m in fuzz/*/Cargo.toml; do cargo fmt --manifest-path "$m" --check || exit 1; done
 
-# Clippy on every target and configuration (the oracles' tests included), fuzz targets, docs; the stage timers' benches compile
-lint: oracles msrv lint-lib
-    RUSTFLAGS="--cfg oracle" cargo clippy --workspace --all-targets --locked -- -D warnings
-    RUSTFLAGS="--cfg oracle --cfg portable" CARGO_TARGET_DIR=target/portable cargo clippy $CODECS --all-targets --locked -- -D warnings
-    [ -z "$FEATURED" ] || RUSTFLAGS="--cfg oracle" CARGO_TARGET_DIR=target/nofeat cargo clippy $FEATURED --no-default-features --all-targets --locked -- -D warnings
-    RUSTFLAGS="--cfg codec_stages --cap-lints allow" CARGO_TARGET_DIR=target/stages cargo check -q $CODECS --bench codec --locked
-    for m in fuzz/*/Cargo.toml; do cargo clippy --manifest-path "$m" --locked -- -D warnings || exit 1; done
+# Clippy on every target and configuration (the oracles' tests included), the minimum Rust version, no_std builds, docs, fuzz targets; the stage timers' benches compile
+lint: oracles
+    @bash scripts/lint.sh
 
 # The oracle-free half of lint (what product CI runs): the libraries' clippy with runtime
 # dispatch, portable, without features and on aarch64; the `no_std` ones built for two targets
-# without std; docs
+# without std, all for WebAssembly; docs
 lint-lib:
     cargo clippy -q $CODECS --lib --locked -- -D warnings
     RUSTFLAGS="--cfg portable" CARGO_TARGET_DIR=target/portable cargo clippy -q $CODECS --lib --locked -- -D warnings
     RUSTFLAGS="--cfg portable --cfg no_intrinsics" CARGO_TARGET_DIR=target/noint cargo clippy -q $CODECS --lib --locked -- -D warnings
     [ -z "$FEATURED" ] || CARGO_TARGET_DIR=target/nofeat cargo clippy -q $FEATURED --lib --no-default-features --locked -- -D warnings
     cargo clippy -q $CODECS --lib --locked --target aarch64-unknown-linux-gnu -- -D warnings
+    RUSTFLAGS="-D warnings" CARGO_TARGET_DIR=target/wasm cargo build -q $CODECS --lib --locked --target wasm32-unknown-unknown
     [ -z "$NO_STD" ] || RUSTFLAGS="-D warnings" CARGO_TARGET_DIR=target/nostd cargo build -q $NO_STD --lib --no-default-features --locked --target thumbv7em-none-eabihf --target x86_64-unknown-none
     RUSTDOCFLAGS="-D warnings" cargo doc -q $CODECS --no-deps --locked
 
@@ -61,7 +58,7 @@ msrv:
 test: oracles
     @bash scripts/test.sh
 
-# The tests and conformance on aarch64: cross-built, each test binary under qemu-aarch64 (the portable code; correctness only, qemu timing means nothing; C-oracle-only tests skipped; ~15 min)
+# The tests and conformance on aarch64: cross-built, each test binary under qemu-aarch64 (the portable code; correctness only, qemu timing means nothing; C-oracle-only tests skipped; 30–60 min)
 test-aarch64: oracles
     @TARGET=aarch64 bash scripts/test.sh
 

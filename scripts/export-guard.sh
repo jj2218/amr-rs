@@ -17,7 +17,7 @@ scan() { tr '\n' '\0' <<<"$text" | xargs -0 grep -nE "$1" -- 2>/dev/null | head 
 
 out=$(
   # Development-only paths and downloads.
-  grep -E '^(CLAUDE\.md|\.claude/|\.devcontainer/|docs/(FLAGS|ideas|structure|porting)\.md|docs/spikes/|spikes/|ship/|\.cache/|fuzz/([^/]+/)?(artifacts|corpus)/|scripts/(doctor|ship|check|commit|park|pr|gap|mutants)\.sh|scripts/(overlay|strip_c)\.py)' <<<"$files" \
+  grep -E '^(CLAUDE\.md|\.claude/|\.devcontainer/|docs/(FLAGS|ideas|structure|porting)\.md|docs/spikes/|spikes/|ship/|\.cache/|fuzz/([^/]+/)?(artifacts|corpus)/|scripts/(doctor|ship|check|commit|park|pr|gap|mutants|released|semver)\.sh|scripts/(overlay|strip_c)\.py)' <<<"$files" \
     | sed 's/^/development-only path: /' || true
   # Vectors, archives, C++ (opencore's sources are .cpp).
   grep -iE '\.(inp|cod|out|zip|tar|gz|tgz|xz|cpp|cc|wav|pdf)$' <<<"$files" | sed 's/^/vector, audio item, archive, spec or C++ file: /' || true

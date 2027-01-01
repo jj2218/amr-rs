@@ -4,7 +4,7 @@ use super::agc::{AgcState, agc};
 use super::filt::{residu, syn_filt, weight_ai};
 use super::preemph::{PreemphasisState, preemphasis};
 use super::{AGC_FAC, CodecMode, L_FRAME, L_SUBFR, M, MP1, MU};
-use crate::basic_op::{Flag, MAX_32, div_s, l_mac, l_mult};
+use crate::basic_op::{MAX_32, div_s, l_mac, l_mult};
 
 /// `L_H`: length of the truncated impulse response.
 const L_H: usize = 22;
@@ -38,20 +38,8 @@ impl Default for PostFilterState {
     }
 }
 
-impl PostFilterState {
-    /// `Post_Filter_reset`.
-    pub(crate) fn reset(&mut self) {
-        self.mem_syn_pst = [0; M];
-        self.res2 = [0; L_SUBFR];
-        self.synth_buf = [0; M + L_FRAME];
-        self.agc_state.reset();
-        self.preemph_state.reset();
-    }
-}
-
-/// C's `L_mult`-like accumulation in the tilt computation: on the single overflowing product
-/// it sets the flag and *stops* (the saturated term is not added).
-fn autocorr_h(h: &[i16; L_H], lag: usize, ov: &mut Flag) -> i32 {
+/// The impulse response's autocorrelation at `lag` (the tilt computation).
+fn autocorr_h(h: &[i16; L_H], lag: usize) -> i32 {
     // Fast path: if 2 sum|h[i] h[i + lag]| <= MAX_32, no partial sum of the L_add chain
     // saturates and no product is 0x4000_0000 (the C's break), so the plain sum is exact.
     let (sum, abs) = h[..L_H - lag]
@@ -64,16 +52,16 @@ fn autocorr_h(h: &[i16; L_H], lag: usize, ov: &mut Flag) -> i32 {
     if 2 * abs <= MAX_32 as i64 {
         return sum;
     }
-    autocorr_h_chain(h, lag, ov)
+    autocorr_h_chain(h, lag)
 }
 
 /// `autocorr_h`'s chain as TS 26.073: `L_mult(h[0], h[lag])`, then `L_mac` upwards, saturating.
 /// (opencore adds from the top and stops at a -32768^2 product: different once it saturates.)
 #[cold]
-fn autocorr_h_chain(h: &[i16; L_H], lag: usize, ov: &mut Flag) -> i32 {
-    let mut l_tmp = l_mult(h[0], h[lag], ov);
+fn autocorr_h_chain(h: &[i16; L_H], lag: usize) -> i32 {
+    let mut l_tmp = l_mult(h[0], h[lag]);
     for i in 1..L_H - lag {
-        l_tmp = l_mac(l_tmp, h[i], h[i + lag], ov);
+        l_tmp = l_mac(l_tmp, h[i], h[i + lag]);
     }
     l_tmp
 }
@@ -85,7 +73,6 @@ pub(crate) fn post_filter(
     mode: CodecMode,
     syn: &mut [i16],
     az_4: &[i16],
-    ov: &mut Flag,
 ) {
     let mut ap3 = [0i16; MP1];
     let mut ap4 = [0i16; MP1];
@@ -116,8 +103,8 @@ pub(crate) fn post_filter(
         syn_filt(&ap4, &x, &mut hp, x.len(), &mut mem, false);
         let h: [i16; L_H] = hp[..L_H].try_into().unwrap();
 
-        let temp1 = (autocorr_h(&h, 0, ov) >> 16) as i16;
-        let mut temp2 = (autocorr_h(&h, 1, ov) >> 16) as i16;
+        let temp1 = (autocorr_h(&h, 0) >> 16) as i16;
+        let mut temp2 = (autocorr_h(&h, 1) >> 16) as i16;
         if temp2 <= 0 {
             temp2 = 0;
         } else {
@@ -129,7 +116,7 @@ pub(crate) fn post_filter(
             temp2 = div_s(temp2, temp1);
         }
 
-        preemphasis(&mut st.preemph_state, &mut st.res2, temp2, L_SUBFR, ov);
+        preemphasis(&mut st.preemph_state, &mut st.res2, temp2, L_SUBFR);
         syn_filt(
             &ap4,
             &st.res2,
@@ -144,7 +131,6 @@ pub(crate) fn post_filter(
             &mut syn[i_subfr..i_subfr + L_SUBFR],
             AGC_FAC,
             L_SUBFR,
-            ov,
         );
     }
     // memmove(&syn_work[-M], &syn_work[L_FRAME - M], M)
@@ -220,7 +206,6 @@ mod vs_ref {
 
     #[allow(non_snake_case)]
     fn Post_Filter_reset(c: &mut CState) -> i32 {
-        let _l = ref26073_sys::lock();
         let mut subs = [0i16; 2];
         let mut r = to_ref(c, &mut subs);
         let ret = unsafe { ref_Post_Filter_reset((&raw mut r).cast()) };
@@ -248,13 +233,17 @@ mod vs_ref {
                 (h[i], h[i + 1]) = (i16::MIN, i16::MIN);
             }
             for lag in [0, 1] {
-                let (mut o, mut oc) = (false, false);
-                let r = autocorr_h(&h, lag, &mut o);
-                let c = autocorr_h_chain(&h, lag, &mut oc);
-                assert_eq!((r, o), (c, oc), "lag {lag} {h:?}");
+                let r = autocorr_h(&h, lag);
+                let c = autocorr_h_chain(&h, lag);
+                assert_eq!(r, c, "lag {lag} {h:?}");
                 let abs: i64 = (0..L_H - lag)
                     .map(|i| (h[i] as i32 * h[i + lag] as i32).unsigned_abs() as i64)
                     .sum();
+                let mut s = 0i64;
+                let oc = (0..L_H - lag).any(|i| {
+                    s += 2 * h[i] as i64 * h[i + lag] as i64;
+                    s != s as i32 as i64
+                });
                 let has_min = (0..L_H - lag).any(|i| h[i] == i16::MIN && h[i + lag] == i16::MIN);
                 match (2 * abs <= MAX_32 as i64, oc) {
                     (true, _) => fast += 1,
@@ -283,7 +272,7 @@ mod vs_ref {
             st.agc_state.past_gain = g.i16();
             let mut cst = CState::of(&st);
             if seq % 2 == 0 {
-                st.reset();
+                st = Default::default();
                 assert_eq!(Post_Filter_reset(&mut cst), 0);
                 assert_eq!(CState::of(&st), cst);
             }
@@ -304,10 +293,8 @@ mod vs_ref {
                     az[sf * MP1..(sf + 1) * MP1].copy_from_slice(&coefs(&mut g));
                 }
                 let mut csyn = syn;
-                let mut ov = false;
-                post_filter(&mut st, mode, &mut syn, &az, &mut ov);
+                post_filter(&mut st, mode, &mut syn, &az);
                 {
-                    let _l = ref26073_sys::lock();
                     let mut subs = [0i16; 2];
                     let mut r = to_ref(&cst, &mut subs);
                     unsafe {

@@ -169,7 +169,7 @@ fn lp_analysis_vs_ref() {
         signal(&mut g, &mut x);
         let w = wins[(g.u64() % 3) as usize];
         let (mut rh, mut rl, mut ch, mut cl) = ([0i16; MP1], [0i16; MP1], [0i16; MP1], [0i16; MP1]);
-        let (mut ov, mut o) = (false, 0);
+        let mut o = 0;
         let rn = autocorr(&x, M, &mut rh, &mut rl, w);
         let cn = unsafe {
             c_autocorr(
@@ -186,7 +186,7 @@ fn lp_analysis_vs_ref() {
         unsafe { c_lag_window(M as i16, ch.as_mut_ptr(), cl.as_mut_ptr(), &mut o) };
         assert_eq!((rh, rl), (ch, cl), "Lag_window");
         let (mut ra, mut ca, mut rrc, mut crc) = ([0i16; MP1], [0i16; MP1], [0i16; 4], [0i16; 4]);
-        levinson(&mut rs, &rh, &rl, &mut ra, &mut rrc, &mut ov);
+        levinson(&mut rs, &rh, &rl, &mut ra, &mut rrc);
         unsafe {
             c_levinson(
                 &mut cs,
@@ -215,22 +215,22 @@ fn chebps_vs_opencore() {
         let o = &mut false;
         let shl_sat = |t: i32, k: u32| (t << k) >> k != t;
         let (mut b2_h, mut b2_l) = (256i16, 0i16);
-        let mut t0 = l_mac(l_mult(x, 512, o), f[1], 8192, o);
+        let mut t0 = l_mac(l_mult(x, 512), f[1], 8192);
         let (mut b1_h, mut b1_l) = l_extract(t0);
         let mut sat = false;
         for &fi in &f[2..n] {
-            let m = mpy_32_16(b1_h, b1_l, x, o);
+            let m = mpy_32_16(b1_h, b1_l, x);
             sat |= shl_sat(m, 1);
-            t0 = l_mac(m << 1, b2_h, i16::MIN, o);
-            t0 = l_msu(t0, b2_l, 1, o);
-            t0 = l_mac(t0, fi, 8192, o);
+            t0 = l_mac(m << 1, b2_h, i16::MIN);
+            t0 = l_msu(t0, b2_l, 1);
+            t0 = l_mac(t0, fi, 8192);
             let (h, l) = l_extract(t0);
             (b2_h, b2_l, b1_h, b1_l) = (b1_h, b1_l, h, l);
         }
-        t0 = mpy_32_16(b1_h, b1_l, x, o);
-        t0 = l_mac(t0, b2_h, i16::MIN, o);
-        t0 = l_msu(t0, b2_l, 1, o);
-        t0 = l_mac(t0, f[n], 4096, o);
+        t0 = mpy_32_16(b1_h, b1_l, x);
+        t0 = l_mac(t0, b2_h, i16::MIN);
+        t0 = l_msu(t0, b2_l, 1);
+        t0 = l_mac(t0, f[n], 4096);
         *o || sat || shl_sat(t0, 6) || t0 == 0x01ff_ffff
     }
     let mut g = Rng::new(31);
@@ -292,11 +292,11 @@ fn lsf_quantisers_match_c() {
     for _ in 0..N / 20 {
         let mut l1 = lsp(&mut g);
         let mut l2 = lsp(&mut g);
-        let (mut ov, mut o) = (false, 0);
+        let mut o = 0;
         if g.u64().is_multiple_of(3) {
             let (mut rq1, mut rq2, mut cq1, mut cq2) = ([0i16; M], [0i16; M], [0i16; M], [0i16; M]);
             let (mut ri, mut ci) = ([0i16; 5], [0i16; 5]);
-            q_plsf_5(&mut rs, &l1, &l2, &mut rq1, &mut rq2, &mut ri, &mut ov);
+            q_plsf_5(&mut rs, &l1, &l2, &mut rq1, &mut rq2, &mut ri);
             unsafe {
                 c_q_plsf_5(
                     &mut cs,
@@ -320,7 +320,7 @@ fn lsf_quantisers_match_c() {
             }
             let (mut rq, mut cq, mut ri, mut ci) = ([0i16; M], [0i16; M], [0i16; 3], [0i16; 3]);
             let (mut rp, mut cp) = (0i16, 0i16);
-            q_plsf_3(&mut rs, mode, &l1, &mut rq, &mut ri, &mut rp, &mut ov);
+            q_plsf_3(&mut rs, mode, &l1, &mut rq, &mut ri, &mut rp);
             unsafe {
                 c_q_plsf_3(
                     &mut cs,

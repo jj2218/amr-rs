@@ -7,7 +7,9 @@
 //! computes one output at a time instead of the C's unrolled blocks.
 
 use crate::basic_op::*;
-use crate::cnst::{L_SUBFR, L_SUBFR16K, M, M16K, NBBITS_7K, NBBITS_24K, PREEMPH_FAC};
+use crate::cnst::{
+    L_SUBFR, L_SUBFR16K, M, M16K, NBBITS_7K, NBBITS_24K, PREEMPH_FAC, RANDOM_INITSEED,
+};
 use crate::dtx::SPEECH;
 use crate::excitation::noise_gen_amrwb;
 use crate::lpc::{isf_extrapolation, isp_az, weight_amrwb_lpc};
@@ -16,8 +18,9 @@ use crate::tables::{FIR_6K_7K, FIR_7K, FIR_UP, HP_GAIN};
 const L_FILT: usize = 12;
 pub(crate) const L_FIR: usize = 30;
 
-/// Synthesis filter memories (part of `Decoder_State`).
-#[derive(Clone)]
+/// Synthesis filter memories (part of `Decoder_State` and `Coder_State`; the encoder has no
+/// use for `mem_oversamp` and `mem_hf3`).
+#[derive(Clone, Default)]
 pub(crate) struct SynthState {
     pub mem_syn_hi: [i16; M],
     pub mem_syn_lo: [i16; M],
@@ -31,19 +34,11 @@ pub(crate) struct SynthState {
     pub seed2: i16,
 }
 
-impl Default for SynthState {
-    fn default() -> Self {
+impl SynthState {
+    pub(crate) fn new() -> Self {
         Self {
-            mem_syn_hi: [0; M],
-            mem_syn_lo: [0; M],
-            mem_deemph: 0,
-            mem_sig_out: [0; 6],
-            mem_oversamp: [0; 2 * L_FILT],
-            mem_syn_hf: [0; M16K],
-            mem_hf: [0; L_FIR],
-            mem_hf3: [0; L_FIR],
-            mem_hp400: [0; 6],
-            seed2: 0,
+            seed2: RANDOM_INITSEED,
+            ..Self::default()
         }
     }
 }
@@ -59,6 +54,7 @@ impl Default for SynthState {
 /// 2^31 the chains are plain
 /// sums. H is checked after the fast pass, over the history and the outputs it made: the first
 /// output that differed from the chains would have read only exact ones, all within H.
+#[cfg(test)]
 pub(crate) fn syn_filt_32(
     a: &[i16],
     m: usize,
@@ -319,6 +315,7 @@ pub(crate) fn wb_syn_fast<const N: usize>(
 
 /// `deemphasis_32`: `y[i] = x[i] + mu·y[i-1]` on the (hi, lo) signal. Both additions
 /// saturate as in TS 26.173 (`L_mac`); opencore adds plainly and wraps on loud signals.
+#[cfg(test)]
 pub(crate) fn deemphasis_32(x_hi: &[i16], x_lo: &[i16], y: &mut [i16], mu: i16, mem: &mut i16) {
     for i in 0..y.len() {
         y[i] = deemph_step(x_hi[i], x_lo[i], mu, mem);
@@ -412,7 +409,7 @@ fn hp400_step(mem: &mut [i16; 6], x: i16) -> i16 {
 /// sample at a time: on `syn_filt_32`'s fast path per block of its outputs, so the four serial
 /// chains run side by side.
 #[inline(always)]
-fn lf_synthesis(
+pub(crate) fn lf_synthesis(
     aq: &[i16],
     exc: &[i16],
     q_new: i16,
@@ -817,6 +814,53 @@ fn tilt_energies_match_the_chains() {
     }
 }
 
+/// The high band's source: white noise scaled to the energy of the excitation `exc` (scaled by
+/// `q_new`), which is left `>> 3` as the C leaves it.
+#[inline(always)]
+pub(crate) fn hf_noise(exc: &mut [i16], q_new: i16, seed: &mut i16) -> [i16; L_SUBFR16K] {
+    let mut hf = [0i16; L_SUBFR16K];
+    noise_block(&mut hf, seed);
+    for v in exc.iter_mut() {
+        *v = crate::excitation::shr3_round(*v);
+    }
+    let gain = energy_ratio(exc, 2 * (q_new - 3), &hf, 1);
+    for v in hf.iter_mut() {
+        *v = (fxp_mul_16by16(*v, gain) >> 15) as i16;
+    }
+    hf
+}
+
+/// `sqrt(Σx² · 2^-q / Σy²) · 2^shift`: the gain that brings `y` to the energy of `x`.
+#[inline(always)]
+pub(crate) fn energy_ratio(x: &[i16], q: i16, y: &[i16], shift: i16) -> i16 {
+    let (mut exp_x, mut exp) = (0i16, 0i16);
+    let ener = extract_h(dot_product12(x, x, &mut exp_x));
+    let mut tmp = extract_h(dot_product12(y, y, &mut exp));
+    if tmp > ener {
+        tmp >>= 1;
+        exp += 1;
+    }
+    let mut l = l_deposit_h(div_16by16(tmp, ener));
+    exp -= exp_x - q;
+    one_ov_sqrt_norm(&mut l, &mut exp);
+    extract_h(shl_int32(l, exp + shift))
+}
+
+/// The high band's gain, estimated from the tilt of the synthesis above 400 Hz (at least 0.1;
+/// 1.25 times as much in frames without voice activity).
+#[inline(always)]
+pub(crate) fn hf_gain(synth400: &[i16; L_SUBFR], vad_hist: i16) -> i16 {
+    let (l, l2) = tilt_energies(synth400);
+    let exp = normalize_amr_wb(l);
+    let (ener, tmp) = (extract_h(l << exp), extract_h(l2 << exp));
+    let gain = 32767 - if tmp > 0 { div_16by16(tmp, ener) } else { 0 };
+    if vad_hist > 0 {
+        shl_int16(mult_int16(gain, 20480), 1).max(3277)
+    } else {
+        gain.max(3277)
+    }
+}
+
 /// `synthesis_amr_wb`: one subframe from the excitation `exc` (12.8 kHz, modified in place as
 /// the C does) to 80 samples at 16 kHz in `synth16k`.
 #[allow(clippy::too_many_arguments)] // the C's signature
@@ -835,59 +879,14 @@ pub(crate) fn synthesis_amr_wb(
     bfi: bool,
 ) {
     let mut synth = [0i16; L_SUBFR];
-    let mut hf = [0i16; L_SUBFR16K];
     let mut synth400 = [0i16; L_SUBFR];
     lf_synthesis(aq, exc, q_new, &mut synth, &mut synth400, st);
     crate::stages::mark(crate::stages::D_LF);
     oversamp_12k8_to_16k(&synth, synth16k, &mut st.mem_oversamp);
     crate::stages::mark(crate::stages::D_OVERSAMP);
 
-    // high band: white noise scaled to the excitation energy
-    noise_block(&mut hf, &mut st.seed2);
-    for v in exc[..L_SUBFR].iter_mut() {
-        *v = crate::excitation::shr3_round(*v);
-    }
-    let q_new = q_new.wrapping_sub(3);
-    let (mut exp_ener, mut exp) = (0i16, 0i16);
-    let ener = extract_h(dot_product12(
-        &exc[..L_SUBFR],
-        &exc[..L_SUBFR],
-        &mut exp_ener,
-    ));
-    exp_ener = exp_ener.wrapping_sub(q_new.wrapping_shl(1));
-    let mut tmp = extract_h(dot_product12(&hf, &hf, &mut exp));
-    if tmp > ener {
-        tmp >>= 1;
-        exp += 1;
-    }
-    let mut l = l_deposit_h(div_16by16(tmp, ener));
-    exp = exp.wrapping_sub(exp_ener);
-    one_ov_sqrt_norm(&mut l, &mut exp);
-    let l = shl_int32(l, exp.wrapping_add(1));
-    let tmp = (l >> 16) as i16;
-    for v in hf.iter_mut() {
-        *v = (fxp_mul_16by16(*v, tmp) >> 15) as i16;
-    }
-
-    // tilt of the 12.8 kHz synthesis above 400 Hz sets the high-band gain
-    let (l, l2) = tilt_energies(&synth400);
-    let exp = normalize_amr_wb(l);
-    let ener = (l.wrapping_shl(exp as u32) >> 16) as i16;
-    let tmp = (l2.wrapping_shl(exp as u32) >> 16) as i16;
-    let fac = if tmp > 0 { div_16by16(tmp, ener) } else { 0 };
-    let gain1 = 32767 - fac;
-    let gain2 = shl_int16(mult_int16(gain1, 20480), 1);
-    let mut tmp = if vad_hist > 0 {
-        gain2.wrapping_sub(1)
-    } else {
-        gain1.wrapping_sub(1)
-    };
-    if tmp != 0 {
-        tmp = tmp.wrapping_add(1);
-    }
-    if tmp < 3277 {
-        tmp = 3277;
-    }
+    let mut hf = hf_noise(&mut exc[..L_SUBFR], q_new, &mut st.seed2);
+    let gain = hf_gain(&synth400, vad_hist);
     if nb_bits >= NBBITS_24K && !bfi {
         let g = HP_GAIN[prms as usize];
         for v in hf.iter_mut() {
@@ -895,7 +894,7 @@ pub(crate) fn synthesis_amr_wb(
         }
     } else {
         for v in hf.iter_mut() {
-            *v = mult_int16(*v, tmp);
+            *v = mult_int16(*v, gain);
         }
     }
 

@@ -43,9 +43,7 @@ use alloc::boxed::Box;
 
 use crate::cnst::{EHF_MASK, L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType};
 use crate::rfc4867::Frame;
-use bits::BIT_1;
 use coder::CoderState;
-use dtx::MRDTX;
 
 /// Transmitted frame type (TS 26.173 `TX_*`, `dtx.h`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,11 +123,9 @@ impl Encoder {
         }
     }
 
-    /// Back to the initial state (the DTX setting is kept), as the reference resets on a homing
-    /// frame: all but one counter of the voice activity detector (its stationarity count), which
-    /// can change DTX decisions right after. For a fresh state, make a new encoder.
+    /// Back to the initial state (the DTX setting is kept).
     pub fn reset(&mut self) {
-        self.st.reset(true);
+        *self.st = CoderState::new();
         self.sid_update_counter = 3;
         self.prev_ft = TxFrameType::Speech;
     }
@@ -146,19 +142,15 @@ impl Encoder {
         crate::stages::start();
         let homing = pcm.iter().all(|&s| s == EHF_MASK);
         let signal = pcm.map(|s| s & !3);
-        let mut prms = [0i16; MAX_SERIAL_SIZE];
-        let (used, n) = self
-            .st
-            .coder(mode as i16, &signal, &mut prms, self.dtx == Dtx::On);
-        if homing {
-            self.st.reset(true);
-        }
         let mut bits = [0i16; MAX_SERIAL_SIZE];
-        for (b, &p) in bits.iter_mut().zip(&prms[..n]) {
-            *b = (p == BIT_1) as i16;
+        let sid = self
+            .st
+            .coder(mode as i16, &signal, &mut bits, self.dtx == Dtx::On);
+        if homing {
+            self.st.reset_homing();
         }
         let frame = Frame {
-            frame_type: self.frame_type(used == MRDTX).into(),
+            frame_type: self.frame_type(sid).into(),
             mode,
             bits,
         };

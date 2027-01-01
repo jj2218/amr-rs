@@ -93,7 +93,7 @@ unsafe fn c_set_sign12k2(
 pub(crate) fn cb_rust(c: &CbIn) -> CbOut {
     let mut rh = c.hvec;
     let (mut rc, mut ry, mut ra) = ([0i16; L_SUBFR], [0i16; L_SUBFR], [0i16; 10]);
-    let (mut ov, mut pos) = (false, 0);
+    let mut pos = 0;
     cbsearch(
         &c.x,
         &mut rh[L_SUBFR..],
@@ -107,7 +107,6 @@ pub(crate) fn cb_rust(c: &CbIn) -> CbOut {
         &mut pos,
         c.mode,
         c.sub_nr,
-        &mut ov,
     );
     (pos, ra, rc, ry, rh)
 }
@@ -171,20 +170,12 @@ fn cor_h_tm4_vs_ref() {
         signs(&mut g, &mut sign);
         let (mut crr, mut o) = ([[0i16; 40]; 40], 0);
         unsafe { c_cor_h(h.as_mut_ptr(), sign.as_mut_ptr(), crr.as_mut_ptr(), &mut o) };
-        let (mut r10, mut r16, mut ov10, mut ov16) = (RrTm4::ZERO, RrTm4::ZERO, false, false);
-        cor_h_tm_portable::<4, 10, 10, true>(&h, &sign, &mut r10, &mut ov10);
-        cor_h_tm_portable::<4, 10, 16, false>(&h, &sign, &mut r16, &mut ov16);
+        let (mut r10, mut r16, _ov10, _ov16) = (RrTm4::ZERO, RrTm4::ZERO, false, false);
+        cor_h_tm_portable::<4, 10, 10, true>(&h, &sign, &mut r10);
+        cor_h_tm_portable::<4, 10, 16, false>(&h, &sign, &mut r16);
         let (c10, c16) = (tm::<4, 10, 10>(&crr), tm::<4, 10, 16>(&crr));
-        assert_eq!(
-            (r10.b, r10.diag, ov10 && o != 0),
-            (c10.b, c10.diag, ov10 && o != 0),
-            "{h:?} {sign:?}"
-        );
-        assert_eq!(
-            (r16.b, r16.diag, ov16 && o != 0),
-            (c16.b, c16.diag, ov16 && o != 0),
-            "{h:?} {sign:?}"
-        );
+        assert_eq!((r10.b, r10.diag), (c10.b, c10.diag), "{h:?} {sign:?}");
+        assert_eq!((r16.b, r16.diag), (c16.b, c16.diag), "{h:?} {sign:?}");
     }
 }
 
@@ -196,12 +187,11 @@ fn cor_h_tm_vs_ref() {
         impulse(&mut g, &mut h);
         let mut sign = [0i16; 40];
         signs(&mut g, &mut sign);
-        let (mut rr, mut ov) = (RrTm::ZERO, false);
-        cor_h_tm(&h, &sign, &mut rr, &mut ov);
+        let mut rr = RrTm::ZERO;
+        cor_h_tm(&h, &sign, &mut rr);
         let (mut crr, mut o) = ([[0i16; 40]; 40], 0);
         unsafe { c_cor_h(h.as_mut_ptr(), sign.as_mut_ptr(), crr.as_mut_ptr(), &mut o) };
         let c = tm(&crr);
-        let _ = (ov, o);
         assert_eq!((rr.b, rr.diag), (c.b, c.diag), "{h:?} {sign:?}");
     }
 }
@@ -227,12 +217,10 @@ fn cor_h_blocks_vs_ref() {
         }
         let mut rr = RrTm::ZERO;
         rr.b = [[[[0x5555; 8]; 8]; 5]; 5];
-        let mut ov = false;
-        crate::simd::cor_h_blocks(&h, &sign, &mut rr, &blocks, &mut ov);
+        crate::simd::cor_h_blocks(&h, &sign, &mut rr, &blocks);
         let (mut crr, mut o) = ([[0i16; 40]; 40], 0);
         unsafe { c_cor_h(h.as_mut_ptr(), sign.as_mut_ptr(), crr.as_mut_ptr(), &mut o) };
         let c = tm(&crr);
-        let _ = (ov, o);
         assert_eq!(rr.diag, c.diag, "{h:?} {sign:?}");
         for ta in 0..5 {
             for tb in 0..5 {
@@ -337,18 +325,18 @@ fn step5_block_is_the_c_loops() {
         let ipos: [usize; 4] = core::array::from_fn(|_| (g.u64() % 5) as usize);
         // The C's loop for one pulse: weights 1/4, 1/2 (pulse 1) or 1/16, 1/8, the cross
         // terms from the latest pulse back.
-        let c_loop = |ps0: i16, alp0: i32, t: usize, prev: &[usize], p: usize, o: &mut bool| {
+        let c_loop = |ps0: i16, alp0: i32, t: usize, prev: &[usize], p: usize, _o: &mut bool| {
             let (wd, wc) = if p == 1 { (8192, 16384) } else { (2048, 4096) };
             let (mut sq, mut alp, mut ps, mut ix) = (-1i16, 1i16, 0i16, t);
             for i in (t..40).step_by(5) {
-                let ps1 = add(ps0, dn[i], o);
-                let mut alp1 = l_mac(alp0, rr[i][i], wd, o);
+                let ps1 = add(ps0, dn[i]);
+                let mut alp1 = l_mac(alp0, rr[i][i], wd);
                 for &q in prev.iter().rev() {
-                    alp1 = l_mac(alp1, rr[q][i], wc, o);
+                    alp1 = l_mac(alp1, rr[q][i], wc);
                 }
-                let sq1 = mult(ps1, ps1, o);
-                let alp_16 = round(alp1, o);
-                if l_msu(l_mult(alp, sq1, o), sq, alp_16, o) > 0 {
+                let sq1 = mult(ps1, ps1);
+                let alp_16 = round(alp1);
+                if l_msu(l_mult(alp, sq1), sq, alp_16) > 0 {
                     (sq, ps, alp, ix) = (sq1, ps1, alp_16, i);
                 }
             }
@@ -461,7 +449,7 @@ fn search_4i40_is_the_c_loops() {
         ties_n += ties as usize;
         // The C's loops with TS 26.073's saturating operators.
         use crate::basic_op::{add, l_mac, l_msu, l_mult, mult, round};
-        let o = &mut false;
+        let _o = &mut false;
         let mut want = [0usize, 1, 2, 3];
         let (mut psk, mut alpk) = (-1i16, 1i16);
         for track in 3..5 {
@@ -472,7 +460,7 @@ fn search_4i40_is_the_c_loops() {
                         continue;
                     }
                     let mut pulses = vec![i0];
-                    let (mut ps0, mut alp0) = (dn[i0], l_mult(rr[i0][i0], 8192, o));
+                    let (mut ps0, mut alp0) = (dn[i0], l_mult(rr[i0][i0], 8192));
                     let (mut sq, mut alp) = (-1i16, 1i16);
                     for p in 1..4 {
                         let (wd, wc) = if p == 1 { (8192, 16384) } else { (2048, 4096) };
@@ -480,26 +468,26 @@ fn search_4i40_is_the_c_loops() {
                         let mut ix = ipos[p];
                         (sq, alp) = (-1, 1);
                         for i in (ipos[p]..40).step_by(5) {
-                            let ps1 = add(ps0, dn[i], o);
-                            let mut alp1 = l_mac(alp0, rr[i][i], wd, o);
+                            let ps1 = add(ps0, dn[i]);
+                            let mut alp1 = l_mac(alp0, rr[i][i], wd);
                             for &q in pulses.iter().rev() {
-                                alp1 = l_mac(alp1, rr[q][i], wc, o);
+                                alp1 = l_mac(alp1, rr[q][i], wc);
                             }
-                            let sq1 = mult(ps1, ps1, o);
-                            let alp_16 = round(alp1, o);
-                            if l_msu(l_mult(alp, sq1, o), sq, alp_16, o) > 0 {
+                            let sq1 = mult(ps1, ps1);
+                            let alp_16 = round(alp1);
+                            if l_msu(l_mult(alp, sq1), sq, alp_16) > 0 {
                                 (sq, ps, alp, ix) = (sq1, ps1, alp_16, i);
                             }
                         }
                         pulses.push(ix);
                         ps0 = ps;
                         alp0 = if p == 1 {
-                            l_mult(alp, 8192, o)
+                            l_mult(alp, 8192)
                         } else {
                             (alp as i32) << 16
                         };
                     }
-                    if l_msu(l_mult(alpk, sq, o), psk, alp, o) > 0 {
+                    if l_msu(l_mult(alpk, sq), psk, alp) > 0 {
                         (psk, alpk) = (sq, alp);
                         want = [pulses[0], pulses[1], pulses[2], pulses[3]];
                     }
@@ -553,16 +541,16 @@ fn lanes_next_is_the_c_loop() {
             core::array::from_fn(|_| (0..=level).map(|_| v16(&mut g) as i32).sum())
         });
         let got = lanes_next(&ps0, &alp0, &d, &diag, &x, sd, sc);
-        let mut o = false;
+        let _o = false;
         for l in 0..8 {
             let (mut sq, mut alp, mut ps, mut ix) = (-1i16, 1i16, 0i16, 0i16);
             for n in 0..8 {
-                let ps1 = add(ps0[l], dh[l / 4][n], &mut o);
+                let ps1 = add(ps0[l], dh[l / 4][n]);
                 let alp1 =
                     alp0[l] as i64 + ((gh[l / 4][n] as i64) << sd) + ((x[n][l] as i64) << sc);
                 assert!(i32::try_from(alp1).is_ok(), "level {level}: {alp1}");
-                let sq1 = mult(ps1, ps1, &mut o);
-                let alp_16 = round(alp1 as i32, &mut o);
+                let sq1 = mult(ps1, ps1);
+                let alp_16 = round(alp1 as i32);
                 if alp as i32 * sq1 as i32 > sq as i32 * alp_16 as i32 {
                     (sq, ps, alp, ix) = (sq1, ps1, alp_16, n as i16);
                 }
@@ -599,10 +587,10 @@ fn cor_h_x_vs_ref() {
                 .for_each(|v| *v = if g.u64() & 1 == 0 { 32767 } else { -32768 });
         }
         let sf = 1 + (case & 1) as i16;
-        let (mut dn, mut ov) = ([0i16; 40], false);
+        let mut dn = [0i16; 40];
         let (mut cdn, mut co) = ([0i16; 40], 0 as CFlag);
         if case % 3 == 0 {
-            crate::encoder::codebook::cor_h_x2(&h, &x, &mut dn, sf, 4, 4, &mut ov);
+            crate::encoder::codebook::cor_h_x2(&h, &x, &mut dn, sf, 4, 4);
             unsafe {
                 c_cor_h_x2(
                     h.as_mut_ptr(),
@@ -615,7 +603,7 @@ fn cor_h_x_vs_ref() {
                 )
             };
         } else {
-            cor_h_x(&h, &x, &mut dn, sf, &mut ov);
+            cor_h_x(&h, &x, &mut dn, sf);
             unsafe {
                 c_cor_h_x(
                     h.as_mut_ptr(),
@@ -626,7 +614,7 @@ fn cor_h_x_vs_ref() {
                 )
             };
         }
-        assert_eq!((dn, ov), (cdn, co != 0), "case {case}: {x:?} {h:?}");
+        assert_eq!((dn), (cdn), "case {case}: {x:?} {h:?}");
     }
 }
 
@@ -642,10 +630,9 @@ fn sign_cor_is_the_operator_chain() {
         let (kc, kd) = (g.i16().max(0), g.i16().max(0));
         let cn: [i16; L_CODE] = core::array::from_fn(|_| g.i16());
         let dn: [i16; L_CODE] = core::array::from_fn(|_| g.i16());
-        let o = &mut false;
-        let want: [i16; L_CODE] = core::array::from_fn(|i| {
-            round(l_shl(l_mac(l_mult(kc, cn[i], o), kd, dn[i], o), 10), o)
-        });
+        let _o = &mut false;
+        let want: [i16; L_CODE] =
+            core::array::from_fn(|i| round(l_shl(l_mac(l_mult(kc, cn[i]), kd, dn[i]), 10)));
         assert_eq!(super::super::codebook::sign_cor(kc, &cn, kd, &dn), want);
         clamped += want
             .iter()
@@ -704,9 +691,8 @@ fn set_sign12k2_vs_ref() {
             }
         }
         let (nb, step) = if n & 4 == 0 { (5, 5) } else { (4, 4) };
-        let (mut rd, mut rs, mut rp, mut ri, mut ov) =
-            (dn, [0i16; 40], [0i16; 5], [0i16; 10], false);
-        set_sign12k2(&mut rd, &cn, &mut rs, &mut rp, nb, &mut ri, step, &mut ov);
+        let (mut rd, mut rs, mut rp, mut ri) = (dn, [0i16; 40], [0i16; 5], [0i16; 10]);
+        set_sign12k2(&mut rd, &cn, &mut rs, &mut rp, nb, &mut ri, step);
         let (mut cd, mut cc, mut cs, mut cp, mut ci, mut o) =
             (dn, cn, [0i16; 40], [0i16; 5], [0i16; 10], 0);
         unsafe {
@@ -724,11 +710,7 @@ fn set_sign12k2_vs_ref() {
         sat += (o != 0) as usize;
         // In that class only L_mac can saturate (energies, round and negate don't).
         lmac += (n % 8 == 3 && o != 0) as usize;
-        assert_eq!(
-            (rd, rs, rp, ri, ov),
-            (cd, cs, cp, ci, o != 0),
-            "{dn:?} {cn:?}"
-        );
+        assert_eq!((rd, rs, rp, ri), (cd, cs, cp, ci), "{dn:?} {cn:?}");
     }
     assert!(
         sat > N / 20 && ties > N / 8 && lmac > N / 10,
@@ -739,7 +721,7 @@ fn set_sign12k2_vs_ref() {
 /// `filtered_code` in lanes vs the C's chain step by step (`L_mult`, `L_mac`, `round`: the
 /// ported basic ops, each checked against the C): full-scale `h` with -32768 taps, signs
 /// +-32767/-32768 or small sets, pulses stacked on few positions (saturation, and `L_mac`'s
-/// "accumulator equals the product" quirk); the overflow flag too.
+/// "accumulator equals the product" quirk).
 #[test]
 fn filtered_code_matches_chain() {
     use crate::basic_op::{l_mac, l_mult, round};
@@ -764,20 +746,22 @@ fn filtered_code_matches_chain() {
                 _ => V[g.u64() as usize % 6],
             };
         }
-        let (mut y, mut ov) = ([0i16; 40], false);
-        filtered_code(&h, &cv[..np], &sg[..np], &mut y, &mut ov);
+        let mut y = [0i16; 40];
+        filtered_code(&h, &cv[..np], &sg[..np], &mut y);
         let (mut yr, mut ovr) = ([0i16; 40], false);
         for i in 0..40 {
             let at = |c: usize| if i >= c { h[i - c] } else { 0 };
-            let mut s = l_mult(at(cv[0]), sg[0], &mut ovr);
+            let mut s = l_mult(at(cv[0]), sg[0]);
             for k in 1..np {
                 n_quirk += (s == at(cv[k]) as i32 * sg[k] as i32 && s != 0) as usize;
-                s = l_mac(s, at(cv[k]), sg[k], &mut ovr);
+                s = l_mac(s, at(cv[k]), sg[k]);
             }
-            yr[i] = round(s, &mut ovr);
+            let exact: i64 = (0..np).map(|k| 2 * at(cv[k]) as i64 * sg[k] as i64).sum();
+            ovr |= exact != exact.clamp(i32::MIN as i64, i32::MAX as i64);
+            yr[i] = round(s);
         }
         n_ov += ovr as usize;
-        assert_eq!((y, ov), (yr, ovr), "{h:?} {cv:?} {sg:?}");
+        assert_eq!(y, yr, "{h:?} {cv:?} {sg:?}");
     }
     // n_quirk: L_var3 == product, where opencore skipped the saturation
     assert!(

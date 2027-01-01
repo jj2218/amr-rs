@@ -60,13 +60,12 @@ fn safe(w: &[i16], sum_abs: i64) -> bool {
 /// One output exactly as TS 26.073: `L_mac` chain in the C's order (x0[-i] c1, x1[i] c2), `round`.
 #[cold]
 fn exact(w: &[i16], k: &[i16; 2 * L_INTER10]) -> i16 {
-    let ov = &mut false;
     let mut s = 0;
     for i in 0..L_INTER10 {
-        s = l_mac(s, w[L_INTER10 - 1 - i], k[L_INTER10 - 1 - i], ov);
-        s = l_mac(s, w[L_INTER10 + i], k[L_INTER10 + i], ov);
+        s = l_mac(s, w[L_INTER10 - 1 - i], k[L_INTER10 - 1 - i]);
+        s = l_mac(s, w[L_INTER10 + i], k[L_INTER10 + i]);
     }
-    round(s, ov)
+    round(s)
 }
 
 /// `Pred_lt_3or6`. C's `exc` pointer is `exc_buf[exc_off..]`; the function reads back to
@@ -92,10 +91,10 @@ pub(crate) fn pred_lt_3or6(
         frac += UP_SAMP_MAX;
         x0 -= 1;
     }
-    // Sample n is a 20-tap FIR over exc_buf[b-9..=b+10] with b = x0 + n: the left half uses
-    // the c1 phase taps (reversed), the right half the c2 phase taps. The C accumulates with
-    // wrapping (not saturating) adds, which are associative, so one dot product in any order
-    // is bit-exact and vectorises. Each sample reads only earlier samples (T0 >= PIT_MIN > 10).
+    // Sample n is a 20-tap FIR over exc_buf[b-9..=b+10] with b = x0 + n: the left half uses the c1
+    // phase taps (reversed), the right half the c2 phase taps. Where no partial sum can saturate
+    // (`sum_abs`) one wrapping dot product is the C's chain, and vectorises. Each sample reads only
+    // earlier samples (T0 >= PIT_MIN > 10).
     let k = &PHASE_TAPS[frac as usize];
     let sum_abs = SUM_ABS[frac as usize];
     let base = x0 as usize - (L_INTER10 - 1);
@@ -232,7 +231,6 @@ mod vs_ref {
             let mut c = buf;
             pred_lt_3or6(&mut r, OFF, t0, frac, l_subfr, flag3);
             {
-                let _l = ref26073_sys::lock();
                 unsafe { c_pred_lt_3or6(c.as_mut_ptr().add(OFF), t0, frac, l_subfr, flag3) };
             }
             assert_eq!(

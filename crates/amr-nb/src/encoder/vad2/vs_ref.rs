@@ -25,8 +25,8 @@ fn vad2_vs_ref() {
                 r.ltp_flag = ltp;
                 c.ltp_flag = ltp as i32;
                 let mut h = *half;
-                let (mut ov, mut o) = (false, 0);
-                let rv = vad2(&h, &mut r, &mut ov);
+                let mut o = 0;
+                let rv = vad2(&h, &mut r);
                 let cv = unsafe { c_vad2(h.as_mut_ptr(), &mut c, &mut o) };
                 assert!(
                     rv as i16 == cv && same2(&r, &c),
@@ -36,8 +36,8 @@ fn vad2_vs_ref() {
             let (rmax, r0) = (g.i32(), g.i32());
             (r.l_rmax, r.l_r0, c.l_rmax, c.l_r0) = (rmax, r0, rmax, r0);
             let mode = mode_of(&mut g);
-            let (mut ov, mut o) = (false, 0);
-            ltp_flag_update(&mut r, mode, &mut ov);
+            let mut o = 0;
+            ltp_flag_update(&mut r, mode);
             unsafe { LTP_flag_update(&mut c, mode as i16, &mut o) };
             assert!(same2(&r, &c), "seed {seed} frame {f}: LTP_flag_update");
         }
@@ -115,8 +115,7 @@ fn r_fft_vs_ref() {
         let mut x = [0i16; 128];
         signal(&mut g, &mut x);
         let mut c = x;
-        let mut ov = false;
-        r_fft(&mut x, &mut ov);
+        r_fft(&mut x);
         let mut o = 0;
         unsafe { c_r_fft(c.as_mut_ptr(), &mut o) };
         assert_eq!(x, c);

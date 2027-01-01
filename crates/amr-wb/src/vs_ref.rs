@@ -10,7 +10,6 @@ use crate::excitation::{agc2_amr_wb, phase_dispersion, pred_lt4};
 use crate::lpc::{isf_isp, isp_az};
 use crate::synthesis::*;
 use crate::testutil::{N, Rng};
-use ref26173_sys::with_ref;
 
 use ref26173_sys::{
     refwb_Deemph_32, refwb_Div_32, refwb_Dot_product12, refwb_Filt_6k_7k, refwb_Filt_7k,
@@ -23,41 +22,39 @@ use ref26173_sys::{
 #[test]
 fn operators_match_reference() {
     let mut r = Rng::new(1);
-    with_ref(|| {
-        for _ in 0..N {
-            let (a, x, n) = (r.i16(), r.i32(), r.shift());
-            // SAFETY: plain value functions.
-            unsafe {
-                assert_eq!(shl_int16(a, n), refwb_shl(a, n), "shl({a}, {n})");
-                assert_eq!(shl_int32(x, n), refwb_L_shl(x, n), "L_shl({x}, {n})");
-                assert_eq!(shr_int32(x, n), refwb_L_shr(x, n), "L_shr({x}, {n})");
-                assert_eq!(l_shr_r(x, n), refwb_L_shr_r(x, n), "L_shr_r({x}, {n})");
-                assert_eq!(amr_wb_round(x), refwb_round(x), "round({x})");
-                assert_eq!(norm_s(a), refwb_norm_s(a), "norm_s({a})");
-                assert_eq!(normalize_amr_wb(x), refwb_norm_l(x), "norm_l({x})");
-                let (e, f) = ((r.u64() % 64) as i16 - 16, a & 0x7fff);
-                assert_eq!(power_of_2(e, f), refwb_Pow2(e, f), "Pow2({e}, {f})");
-                // the encoder's (`encoder::ops`)
-                let b = r.i16();
-                assert_eq!(shr(a, n), refwb_shr(a, n), "shr {a} {n}");
-                let (hi, lo) = int32_to_dpf(x);
-                assert_eq!(mpy_dpf_32_16(hi, lo, a), refwb_Mpy_32_16(hi, lo, a));
-                if x > 0 {
-                    let (mut e, mut f) = (0, 0);
-                    refwb_Log2(x, &mut e, &mut f);
-                    assert_eq!(log2(x), (e, f), "Log2 {x}");
-                    // Div_32: numerator below a normalised denominator
-                    let d = x | 0x4000_0000;
-                    let (dh, dl) = int32_to_dpf(d);
-                    let num = (r.u64() % d as u64) as i32;
-                    assert_eq!(div_32(num, dh, dl), refwb_Div_32(num, dh, dl), "Div_32");
-                }
-                let (p, q) = (abs_s(a), abs_s(b).max(1));
-                let (p, q) = (p.min(q), p.max(q));
-                assert_eq!(div_16by16(p, q), refwb_div_s(p, q), "div_s {p} {q}");
+    for _ in 0..N {
+        let (a, x, n) = (r.i16(), r.i32(), r.shift());
+        // SAFETY: plain value functions.
+        unsafe {
+            assert_eq!(shl_int16(a, n), refwb_shl(a, n), "shl({a}, {n})");
+            assert_eq!(shl_int32(x, n), refwb_L_shl(x, n), "L_shl({x}, {n})");
+            assert_eq!(shr_int32(x, n), refwb_L_shr(x, n), "L_shr({x}, {n})");
+            assert_eq!(l_shr_r(x, n), refwb_L_shr_r(x, n), "L_shr_r({x}, {n})");
+            assert_eq!(amr_wb_round(x), refwb_round(x), "round({x})");
+            assert_eq!(norm_s(a), refwb_norm_s(a), "norm_s({a})");
+            assert_eq!(normalize_amr_wb(x), refwb_norm_l(x), "norm_l({x})");
+            let (e, f) = ((r.u64() % 64) as i16 - 16, a & 0x7fff);
+            assert_eq!(power_of_2(e, f), refwb_Pow2(e, f), "Pow2({e}, {f})");
+            // the encoder's (`encoder::ops`)
+            let b = r.i16();
+            assert_eq!(shr(a, n), refwb_shr(a, n), "shr {a} {n}");
+            let (hi, lo) = int32_to_dpf(x);
+            assert_eq!(mpy_dpf_32_16(hi, lo, a), refwb_Mpy_32_16(hi, lo, a));
+            if x > 0 {
+                let (mut e, mut f) = (0, 0);
+                refwb_Log2(x, &mut e, &mut f);
+                assert_eq!(log2(x), (e, f), "Log2 {x}");
+                // Div_32: numerator below a normalised denominator
+                let d = x | 0x4000_0000;
+                let (dh, dl) = int32_to_dpf(d);
+                let num = (r.u64() % d as u64) as i32;
+                assert_eq!(div_32(num, dh, dl), refwb_Div_32(num, dh, dl), "Div_32");
             }
+            let (p, q) = (abs_s(a), abs_s(b).max(1));
+            let (p, q) = (p.min(q), p.max(q));
+            assert_eq!(div_16by16(p, q), refwb_div_s(p, q), "div_s {p} {q}");
         }
-    });
+    }
 }
 
 /// Energies (the codec's only use) and dot products, quiet to saturating (`loud`, -32768
@@ -71,20 +68,18 @@ fn dot_product12_matches_reference() {
         let loud = k % 5 == 0;
         let mut x: Vec<i16> = (0..n).map(|_| sample(&mut r, loud) >> shift).collect();
         let mut y: Vec<i16> = (0..n).map(|_| sample(&mut r, loud)).collect();
-        with_ref(|| {
-            for same in [true, false] {
-                let (mut e, mut ce) = (0i16, 0i16);
-                let got = if same {
-                    dot_product12(&x, &x, &mut e)
-                } else {
-                    dot_product12(&x, &y, &mut e)
-                };
-                let yp = if same { x.as_mut_ptr() } else { y.as_mut_ptr() };
-                // SAFETY: both buffers hold n samples.
-                let want = unsafe { refwb_Dot_product12(x.as_mut_ptr(), yp, n as i16, &mut ce) };
-                assert_eq!((got, e), (want, ce), "Dot_product12 case {k} same {same}");
-            }
-        });
+        for same in [true, false] {
+            let (mut e, mut ce) = (0i16, 0i16);
+            let got = if same {
+                dot_product12(&x, &x, &mut e)
+            } else {
+                dot_product12(&x, &y, &mut e)
+            };
+            let yp = if same { x.as_mut_ptr() } else { y.as_mut_ptr() };
+            // SAFETY: both buffers hold n samples.
+            let want = unsafe { refwb_Dot_product12(x.as_mut_ptr(), yp, n as i16, &mut ce) };
+            assert_eq!((got, e), (want, ce), "Dot_product12 case {k} same {same}");
+        }
     }
 }
 
@@ -116,9 +111,7 @@ fn isp_az_matches_reference() {
         let mut c = [0i16; 21];
         isp_az(&isp, &mut a[..=m], adaptive);
         // SAFETY: isp holds m values, c m + 1.
-        with_ref(|| unsafe {
-            refwb_Isp_Az(isp.as_mut_ptr(), c.as_mut_ptr(), m as i16, adaptive as i16)
-        });
+        unsafe { refwb_Isp_Az(isp.as_mut_ptr(), c.as_mut_ptr(), m as i16, adaptive as i16) };
         assert_eq!(a, c, "Isp_Az case {k} m {m} adaptive {adaptive}");
     }
 }
@@ -139,7 +132,7 @@ fn agc2_matches_reference() {
         let mut c = y.clone();
         agc2_amr_wb(&x, &mut y);
         // SAFETY: both hold 64 samples.
-        with_ref(|| unsafe { refwb_agc2(x.as_mut_ptr(), c.as_mut_ptr(), 64) });
+        unsafe { refwb_agc2(x.as_mut_ptr(), c.as_mut_ptr(), 64) };
         assert_eq!(y, c, "agc2 case {k}");
     }
 }
@@ -184,7 +177,7 @@ fn pred_lt4_matches_reference() {
         let mut c = buf;
         pred_lt4(&mut buf, PAST, t0, frac, 65);
         // SAFETY: the reference reads exc[-t0-16..] and writes exc[0..65], all inside `c`.
-        with_ref(|| unsafe { refwb_Pred_lt4(c.as_mut_ptr().add(PAST), t0, frac, 65) });
+        unsafe { refwb_Pred_lt4(c.as_mut_ptr().add(PAST), t0, frac, 65) };
         assert_eq!(buf, c, "Pred_lt4 t0 {t0} frac {frac} loud {loud}");
     }
 }
@@ -217,7 +210,7 @@ fn phase_dispersion_matches_reference() {
             let mut c = code;
             phase_dispersion(gain_code, gain_pit, &mut code, mode, &mut mem);
             // SAFETY: the reference reads/writes code[0..64] and disp_mem[0..8].
-            with_ref(|| unsafe {
+            unsafe {
                 refwb_Phase_dispersion(
                     gain_code,
                     gain_pit,
@@ -225,7 +218,7 @@ fn phase_dispersion_matches_reference() {
                     mode,
                     c_mem.as_mut_ptr(),
                 )
-            });
+            };
             assert_eq!(
                 (code, mem),
                 (c, c_mem),
@@ -271,7 +264,7 @@ fn syn_filt_32_matches_reference() {
         let (mut ch, mut cl) = (hi, lo);
         syn_filt_32(&a, M, &exc, q, &mut hi, &mut lo, 64);
         // SAFETY: the reference reads 16 past samples before the output pointers.
-        with_ref(|| unsafe {
+        unsafe {
             refwb_Syn_filt_32(
                 a.as_mut_ptr(),
                 M as i16,
@@ -281,7 +274,7 @@ fn syn_filt_32_matches_reference() {
                 cl.as_mut_ptr().add(M),
                 64,
             )
-        });
+        };
         assert_eq!((hi, lo), (ch, cl), "Syn_filt_32 case {k} large {large}");
     }
     // the low halves' chain saturating alone (quiet high halves): the fast path's 2·Lmax·A bound.
@@ -300,7 +293,7 @@ fn syn_filt_32_matches_reference() {
     let (mut ch, mut cl) = (hi, lo);
     syn_filt_32(&a, M, &exc, 0, &mut hi, &mut lo, 64);
     // SAFETY: as above.
-    with_ref(|| unsafe {
+    unsafe {
         refwb_Syn_filt_32(
             a.as_mut_ptr(),
             M as i16,
@@ -310,7 +303,7 @@ fn syn_filt_32_matches_reference() {
             cl.as_mut_ptr().add(M),
             64,
         )
-    });
+    };
     assert_eq!((hi, lo), (ch, cl), "Syn_filt_32, saturating low halves");
 }
 
@@ -326,7 +319,7 @@ fn wb_syn_filt_matches_reference() {
         let (mut cx, mut cy, mut cmem) = (x.clone(), vec![0i16; 80], mem.clone());
         wb_syn_filt(&a, &mut x, &mut mem);
         // SAFETY: buffers of the lengths passed.
-        with_ref(|| unsafe {
+        unsafe {
             refwb_Syn_filt(
                 a.as_mut_ptr(),
                 m as i16,
@@ -336,7 +329,7 @@ fn wb_syn_filt_matches_reference() {
                 cmem.as_mut_ptr(),
                 1,
             )
-        });
+        };
         assert_eq!(
             (x, mem),
             (cy, cmem),
@@ -374,44 +367,42 @@ fn filters_match_reference_over_sequences() {
             let s80: [i16; 80] = std::array::from_fn(|_| next(&mut r));
             let lo: [i16; 64] = std::array::from_fn(|_| (r.u64() % 4096) as i16);
             let ctx = format!("sequence {seq} call {call}");
-            with_ref(|| {
-                // SAFETY: every buffer has the length passed; memories as the reference sizes them.
-                unsafe {
-                    let (mut a, mut b) = (s64, s64);
-                    highpass_50hz_at_12k8(&mut a, &mut m50);
-                    refwb_HP50_12k8(b.as_mut_ptr(), 64, c50.as_mut_ptr());
-                    assert_eq!((a, m50), (b, c50), "HP50 {ctx}");
-                    let (mut a, mut b) = (s64, s64);
-                    highpass_400hz_at_12k8(&mut a, &mut m400);
-                    refwb_HP400_12k8(b.as_mut_ptr(), 64, c400.as_mut_ptr());
-                    assert_eq!((a, m400), (b, c400), "HP400 {ctx}");
-                    let (mut a, mut b) = ([0i16; 80], [0i16; 80]);
-                    let mut s = s64;
-                    oversamp_12k8_to_16k(&s64, &mut a, &mut mos);
-                    refwb_Oversamp_16k(s.as_mut_ptr(), 64, b.as_mut_ptr(), cos.as_mut_ptr());
-                    assert_eq!((a, mos), (b, cos), "Oversamp_16k {ctx}");
-                    let (mut a, mut b) = (s80, s80);
-                    band_pass_6k_7k(&mut a, &mut mbp);
-                    refwb_Filt_6k_7k(b.as_mut_ptr(), 80, cbp.as_mut_ptr());
-                    assert_eq!((a, mbp), (b, cbp), "Filt_6k_7k {ctx}");
-                    let (mut a, mut b) = (s80, s80);
-                    low_pass_filt_7k(&mut a, &mut mlp);
-                    refwb_Filt_7k(b.as_mut_ptr(), 80, clp.as_mut_ptr());
-                    assert_eq!((a, mlp), (b, clp), "Filt_7k {ctx}");
-                    let (mut a, mut b) = ([0i16; 64], [0i16; 64]);
-                    let (mut h, mut l) = (s64, lo);
-                    deemphasis_32(&s64, &lo, &mut a, 22282, &mut mde);
-                    refwb_Deemph_32(
-                        h.as_mut_ptr(),
-                        l.as_mut_ptr(),
-                        b.as_mut_ptr(),
-                        22282,
-                        64,
-                        &mut cde,
-                    );
-                    assert_eq!((a, mde), (b, cde), "Deemph_32 {ctx}");
-                }
-            });
+            // SAFETY: every buffer has the length passed; memories as the reference sizes them.
+            unsafe {
+                let (mut a, mut b) = (s64, s64);
+                highpass_50hz_at_12k8(&mut a, &mut m50);
+                refwb_HP50_12k8(b.as_mut_ptr(), 64, c50.as_mut_ptr());
+                assert_eq!((a, m50), (b, c50), "HP50 {ctx}");
+                let (mut a, mut b) = (s64, s64);
+                highpass_400hz_at_12k8(&mut a, &mut m400);
+                refwb_HP400_12k8(b.as_mut_ptr(), 64, c400.as_mut_ptr());
+                assert_eq!((a, m400), (b, c400), "HP400 {ctx}");
+                let (mut a, mut b) = ([0i16; 80], [0i16; 80]);
+                let mut s = s64;
+                oversamp_12k8_to_16k(&s64, &mut a, &mut mos);
+                refwb_Oversamp_16k(s.as_mut_ptr(), 64, b.as_mut_ptr(), cos.as_mut_ptr());
+                assert_eq!((a, mos), (b, cos), "Oversamp_16k {ctx}");
+                let (mut a, mut b) = (s80, s80);
+                band_pass_6k_7k(&mut a, &mut mbp);
+                refwb_Filt_6k_7k(b.as_mut_ptr(), 80, cbp.as_mut_ptr());
+                assert_eq!((a, mbp), (b, cbp), "Filt_6k_7k {ctx}");
+                let (mut a, mut b) = (s80, s80);
+                low_pass_filt_7k(&mut a, &mut mlp);
+                refwb_Filt_7k(b.as_mut_ptr(), 80, clp.as_mut_ptr());
+                assert_eq!((a, mlp), (b, clp), "Filt_7k {ctx}");
+                let (mut a, mut b) = ([0i16; 64], [0i16; 64]);
+                let (mut h, mut l) = (s64, lo);
+                deemphasis_32(&s64, &lo, &mut a, 22282, &mut mde);
+                refwb_Deemph_32(
+                    h.as_mut_ptr(),
+                    l.as_mut_ptr(),
+                    b.as_mut_ptr(),
+                    22282,
+                    64,
+                    &mut cde,
+                );
+                assert_eq!((a, mde), (b, cde), "Deemph_32 {ctx}");
+            }
         }
     }
 }
@@ -433,7 +424,7 @@ fn isf_isp_matches_reference_on_its_whole_domain() {
         isf_isp(&isf, &mut isp);
         let mut c = [0i16; 16];
         // SAFETY: 16 ISFs in, 16 ISPs out (the table read at 16384 is the C's own, see above).
-        with_ref(|| unsafe { refwb_Isf_isp(isf.as_mut_ptr(), c.as_mut_ptr(), 16) });
+        unsafe { refwb_Isf_isp(isf.as_mut_ptr(), c.as_mut_ptr(), 16) };
         assert_eq!(isp, c, "Isf_isp from {base}");
     }
 }

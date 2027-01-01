@@ -1,10 +1,9 @@
-//! Decoder DTX / comfort noise: `dtx_dec.cpp` (state machine + activity update; `dtx_dec`
-//! itself lands with the decoder core), `b_cn_cod.cpp`, `a_refl.cpp`.
-//! Bit-exact port of opencore-amr 0.1.6 (Apache-2.0).
+//! Decoder DTX / comfort noise: `dtx_dec.cpp` (state machine, activity update, `dtx_dec`),
+//! `b_cn_cod.cpp`, `a_refl.cpp`. Bit-exact port of opencore-amr 0.1.6 (Apache-2.0).
 
 use crate::basic_op::{
-    Flag, MAX_32, abs_s, add, div_s, l_add, l_add_energy, l_msu, l_mult, l_shl, l_shr_r, l_sub,
-    norm_l, round, shl,
+    MAX_32, abs_s, add, div_s, energy, l_add, l_msu, l_mult, l_shl, l_shr_r, l_sub, norm_l, round,
+    shl,
 };
 use crate::math::log2;
 
@@ -51,72 +50,43 @@ pub(crate) struct DtxDecState {
     pub data_updated: i16,
 }
 
-const LSP_INIT: [i16; M] = [
-    30000, 26000, 21000, 15000, 8000, 0, -8000, -15000, -21000, -26000,
-];
-
 impl DtxDecState {
     /// A freshly reset state.
     pub fn new() -> Self {
-        let mut s = Self {
+        const LSF: [i16; M] = [
+            1384, 2077, 3420, 5108, 6742, 8122, 9863, 11092, 12714, 13701,
+        ];
+        let mut lsf_hist = [0; M * DTX_HIST_SIZE];
+        for h in lsf_hist.as_chunks_mut::<M>().0 {
+            h.copy_from_slice(&LSF);
+        }
+        Self {
             since_last_sid: 0,
-            true_sid_period_inv: 0,
-            log_en: 0,
-            old_log_en: 0,
-            l_pn_seed_rx: 0,
-            lsp: [0; M],
-            lsp_old: [0; M],
-            lsf_hist: [0; M * DTX_HIST_SIZE],
+            true_sid_period_inv: 1 << 13,
+            log_en: 3500,
+            old_log_en: 3500,
+            l_pn_seed_rx: PN_INITIAL_SEED,
+            lsp: crate::tables::LSP_INIT_DATA,
+            lsp_old: crate::tables::LSP_INIT_DATA,
+            lsf_hist,
             lsf_hist_ptr: 0,
             lsf_hist_mean: [0; M * DTX_HIST_SIZE],
             log_pg_mean: 0,
-            log_en_hist: [0; DTX_HIST_SIZE],
+            log_en_hist: [3500; DTX_HIST_SIZE],
             log_en_hist_ptr: 0,
             log_en_adjust: 0,
-            dtx_hangover_count: 0,
-            dec_ana_elapsed_count: 0,
+            dtx_hangover_count: DTX_HANG_CONST,
+            dec_ana_elapsed_count: 32767,
             sid_frame: 0,
             valid_data: 0,
             dtx_hangover_added: 0,
-            dtx_global_state: DtxState::Speech,
+            dtx_global_state: DtxState::Dtx,
             data_updated: 0,
-        };
-        s.reset();
-        s
-    }
-
-    /// `dtx_dec_reset`
-    pub fn reset(&mut self) {
-        self.since_last_sid = 0;
-        self.true_sid_period_inv = 1 << 13;
-        self.log_en = 3500;
-        self.old_log_en = 3500;
-        self.l_pn_seed_rx = PN_INITIAL_SEED;
-        self.lsp = LSP_INIT;
-        self.lsp_old = LSP_INIT;
-        self.lsf_hist_ptr = 0;
-        self.log_pg_mean = 0;
-        self.log_en_hist_ptr = 0;
-        let first = [
-            1384, 2077, 3420, 5108, 6742, 8122, 9863, 11092, 12714, 13701,
-        ];
-        for h in self.lsf_hist.as_chunks_mut::<M>().0 {
-            h.copy_from_slice(&first);
         }
-        self.lsf_hist_mean = [0; M * DTX_HIST_SIZE];
-        self.log_en_hist = [self.log_en; DTX_HIST_SIZE];
-        self.log_en_adjust = 0;
-        self.dtx_hangover_count = DTX_HANG_CONST;
-        self.dec_ana_elapsed_count = 32767;
-        self.sid_frame = 0;
-        self.valid_data = 0;
-        self.dtx_hangover_added = 0;
-        self.dtx_global_state = DtxState::Dtx;
-        self.data_updated = 0;
     }
 
     /// `dtx_dec_activity_update`
-    pub fn activity_update(&mut self, lsf: &[i16; M], frame: &[i16; L_FRAME], ov: &mut Flag) {
+    pub fn activity_update(&mut self, lsf: &[i16; M], frame: &[i16; L_FRAME]) {
         self.lsf_hist_ptr += M as i16;
         if self.lsf_hist_ptr == 80 {
             self.lsf_hist_ptr = 0;
@@ -124,15 +94,9 @@ impl DtxDecState {
         let p = self.lsf_hist_ptr as usize;
         self.lsf_hist[p..p + M].copy_from_slice(lsf);
 
-        let l_frame_en = l_add_energy(frame, ov);
+        let l_frame_en = energy(0, frame);
         let (mut log_en_e, mut log_en_m) = log2(l_frame_en);
-        let t = (log_en_e as i32) << 10;
-        log_en_e = if t != t as i16 as i32 {
-            *ov = true;
-            if log_en_e > 0 { i16::MAX } else { i16::MIN }
-        } else {
-            t as i16
-        };
+        log_en_e = shl(log_en_e, 10);
         log_en_m >>= 5; // arithmetic shift == the C `~((~x) >> 5)` for negatives
         let log_en = log_en_e.wrapping_add(log_en_m).wrapping_sub(7497 + 1024);
 
@@ -144,7 +108,7 @@ impl DtxDecState {
     }
 
     /// `rx_dtx_handler`
-    pub fn rx_dtx_handler(&mut self, frame_type: RxFrameType, ov: &mut Flag) -> DtxState {
+    pub fn rx_dtx_handler(&mut self, frame_type: RxFrameType) -> DtxState {
         use RxFrameType as R;
         let in_dtx = matches!(self.dtx_global_state, DtxState::Dtx | DtxState::DtxMute);
         let new_state = if matches!(frame_type, R::SidFirst | R::SidUpdate | R::SidBad)
@@ -169,7 +133,7 @@ impl DtxDecState {
         if self.data_updated == 0 && frame_type == R::SidUpdate {
             self.dec_ana_elapsed_count = 0;
         }
-        self.dec_ana_elapsed_count = add(self.dec_ana_elapsed_count, 1, ov);
+        self.dec_ana_elapsed_count = add(self.dec_ana_elapsed_count, 1);
         self.dtx_hangover_added = 0;
 
         let enc_state = if matches!(
@@ -219,7 +183,6 @@ impl DtxDecState {
 
 const LSF_HIST_MEAN_SCALE: [i16; M] = [20000, 20000, 20000, 20000, 20000, 18000, 16384, 8192, 0, 0];
 const DTX_LOG_EN_ADJUST: [i16; 9] = [-1023, -878, -732, -586, -440, -294, -148, 0, 0];
-const LSF_GAP: i16 = 205;
 
 /// Decoder state owned by other groups that `dtx_dec` reads and updates.
 pub(crate) struct DtxDecDeps<'a> {
@@ -240,11 +203,10 @@ pub(crate) fn dtx_dec(
     parm: &[i16],
     synth: &mut [i16; L_FRAME],
     a_t: &mut [i16; 4 * (M + 1)],
-    ov: &mut Flag,
 ) {
     use crate::basic_op::{MAX_16, MIN_16, l_mac, l_shr, mult, shr, sub};
     use crate::cnst::CodecMode;
-    use crate::lpc::{d_plsf_3, init_d_plsf_3, lsf_lsp, lsp_az, lsp_lsf, reorder_lsf};
+    use crate::lpc::{LSF_GAP, d_plsf_3, init_d_plsf_3, lsf_lsp, lsp_az, lsp_lsf, reorder_lsf};
     let DtxDecDeps {
         mem_syn,
         lsf_state,
@@ -270,29 +232,29 @@ pub(crate) fn dtx_dec(
         st.log_en = 0;
         let mut l_lsf = [0i32; M];
         for i in (0..DTX_HIST_SIZE).rev() {
-            st.log_en = add(st.log_en, st.log_en_hist[i] >> 3, ov);
+            st.log_en = add(st.log_en, st.log_en_hist[i] >> 3);
             for j in (0..M).rev() {
-                l_lsf[j] = l_add(l_lsf[j], st.lsf_hist[i * M + j] as i32, ov);
+                l_lsf[j] = l_add(l_lsf[j], st.lsf_hist[i * M + j] as i32);
             }
         }
         let mut lsf = [0i16; M];
         for j in (0..M).rev() {
             lsf[j] = (l_lsf[j] >> 3) as i16;
         }
-        lsf_lsp(&lsf, &mut st.lsp, M, ov);
-        st.log_en = sub(st.log_en, st.log_en_adjust, ov);
+        lsf_lsp(&lsf, &mut st.lsp, M);
+        st.log_en = sub(st.log_en, st.log_en_adjust);
 
         st.lsf_hist_mean = st.lsf_hist;
         for i in (0..M).rev() {
             let mut l_mean: i32 = 0;
             for j in (0..8).rev() {
-                l_mean = l_add(l_mean, st.lsf_hist_mean[i + j * M] as i32, ov);
+                l_mean = l_add(l_mean, st.lsf_hist_mean[i + j * M] as i32);
             }
             let lsf_mean = (l_mean >> 3) as i16;
             for j in (0..8).rev() {
                 let k = i + j * M;
-                let mut v = sub(st.lsf_hist_mean[k], lsf_mean, ov);
-                v = mult(v, LSF_HIST_MEAN_SCALE[i], ov);
+                let mut v = sub(st.lsf_hist_mean[k], lsf_mean);
+                v = mult(v, LSF_HIST_MEAN_SCALE[i]);
                 let negative = v < 0;
                 v = abs_s(v);
                 if v > 655 {
@@ -312,13 +274,7 @@ pub(crate) fn dtx_dec(
         if st.valid_data != 0 {
             let tmp_int_length = st.since_last_sid.min(32);
             st.since_last_sid = 0;
-            let t = (tmp_int_length as i32) << 10;
-            let temp = if t != t as i16 as i32 {
-                *ov = true;
-                if tmp_int_length > 0 { MAX_16 } else { MIN_16 }
-            } else {
-                t as i16
-            };
+            let temp = shl(tmp_int_length, 10);
             st.true_sid_period_inv = if tmp_int_length >= 2 {
                 div_s(1 << 10, temp)
             } else {
@@ -326,7 +282,7 @@ pub(crate) fn dtx_dec(
             };
 
             init_d_plsf_3(lsf_state, parm[0]);
-            d_plsf_3(lsf_state, CodecMode::MRDTX, 0, &parm[1..], &mut st.lsp, ov);
+            d_plsf_3(lsf_state, CodecMode::MRDTX, 0, &parm[1..], &mut st.lsp);
             lsf_state.past_r_q = [0; M];
 
             let log_en_index = parm[4];
@@ -335,7 +291,7 @@ pub(crate) fn dtx_dec(
             } else {
                 log_en_index << (11 - 2)
             };
-            st.log_en = sub(st.log_en, 2560 * 2, ov);
+            st.log_en = sub(st.log_en, 2560 * 2);
             if log_en_index == 0 {
                 st.log_en = MIN_16;
             }
@@ -359,10 +315,10 @@ pub(crate) fn dtx_dec(
         ((((adj as i32) << 5) * 3277) >> 15) as i16
     };
     let temp = scaled >> 5;
-    st.log_en_adjust = add(((st.log_en_adjust as i32 * 29491) >> 15) as i16, temp, ov);
+    st.log_en_adjust = add(((st.log_en_adjust as i32 * 29491) >> 15) as i16, temp);
 
-    let mut int_fac = shl(st.since_last_sid.wrapping_add(1), 10, ov);
-    int_fac = mult(int_fac, st.true_sid_period_inv, ov);
+    let mut int_fac = shl(st.since_last_sid.wrapping_add(1), 10);
+    int_fac = mult(int_fac, st.true_sid_period_inv);
     int_fac = if int_fac > 1024 {
         16384
     } else if int_fac < -2048 {
@@ -370,18 +326,17 @@ pub(crate) fn dtx_dec(
     } else {
         int_fac << 4
     };
-    let mut l_log_en_int = l_mult(int_fac, st.log_en, ov);
+    let mut l_log_en_int = l_mult(int_fac, st.log_en);
     let mut lsp_int = [0i16; M];
     for i in (0..M).rev() {
-        lsp_int[i] = mult(int_fac, st.lsp[i], ov);
+        lsp_int[i] = mult(int_fac, st.lsp[i]);
     }
     int_fac = 16384i16.wrapping_sub(int_fac);
-    l_log_en_int = l_mac(l_log_en_int, int_fac, st.old_log_en, ov);
+    l_log_en_int = l_mac(l_log_en_int, int_fac, st.old_log_en);
     for i in (0..M).rev() {
-        lsp_int[i] = add(lsp_int[i], mult(int_fac, st.lsp_old[i], ov), ov);
+        lsp_int[i] = add(lsp_int[i], mult(int_fac, st.lsp_old[i]));
         let t = (lsp_int[i] as i32) << 1;
         lsp_int[i] = if t != t as i16 as i32 {
-            *ov = true;
             if lsp_int[i] > 0 { MAX_16 } else { MIN_16 }
         } else {
             t as i16
@@ -389,7 +344,7 @@ pub(crate) fn dtx_dec(
     }
 
     let mut lsf_variab_factor = st.log_pg_mean.wrapping_sub(2457);
-    lsf_variab_factor = 4096i16.wrapping_sub(mult(lsf_variab_factor, 9830, ov));
+    lsf_variab_factor = 4096i16.wrapping_sub(mult(lsf_variab_factor, 9830));
     lsf_variab_factor = if lsf_variab_factor > 4095 {
         MAX_16
     } else if lsf_variab_factor < 0 {
@@ -400,64 +355,54 @@ pub(crate) fn dtx_dec(
     let lsf_variab_index = pseudonoise(&mut st.l_pn_seed_rx, 3) as usize;
 
     let mut lsf_int = [0i16; M];
-    lsp_lsf(&lsp_int, &mut lsf_int, M, ov);
+    lsp_lsf(&lsp_int, &mut lsf_int, M);
     let mut lsf_int_variab = lsf_int;
     for i in (0..M).rev() {
         let d = mult(
             lsf_variab_factor,
             st.lsf_hist_mean[i + lsf_variab_index * M],
-            ov,
         );
-        lsf_int_variab[i] = add(lsf_int_variab[i], d, ov);
+        lsf_int_variab[i] = add(lsf_int_variab[i], d);
     }
-    reorder_lsf(&mut lsf_int, LSF_GAP, M, ov);
-    reorder_lsf(&mut lsf_int_variab, LSF_GAP, M, ov);
+    reorder_lsf(&mut lsf_int, LSF_GAP, M);
+    reorder_lsf(&mut lsf_int_variab, LSF_GAP, M);
     lsf_state.past_lsf_q = lsf_int;
     let mut lsp_int_variab = [0i16; M];
-    lsf_lsp(&lsf_int, &mut lsp_int, M, ov);
-    lsf_lsp(&lsf_int_variab, &mut lsp_int_variab, M, ov);
+    lsf_lsp(&lsf_int, &mut lsp_int, M);
+    lsf_lsp(&lsf_int_variab, &mut lsp_int_variab, M);
     let (mut acoeff, mut acoeff_variab) = ([0i16; M + 1], [0i16; M + 1]);
-    lsp_az(&lsp_int, &mut acoeff, ov);
-    lsp_az(&lsp_int_variab, &mut acoeff_variab, ov);
+    lsp_az(&lsp_int, &mut acoeff);
+    lsp_az(&lsp_int_variab, &mut acoeff_variab);
     for sub_az in a_t.as_chunks_mut::<{ M + 1 }>().0 {
         sub_az.copy_from_slice(&acoeff);
     }
 
     let mut refl = [0i16; M];
-    a_refl(acoeff[1..].try_into().unwrap(), &mut refl, ov);
+    a_refl(acoeff[1..].try_into().unwrap(), &mut refl);
     let mut pred_err = MAX_16;
     for &r in &refl {
         let t = (r as i32 * r as i32) >> 15;
-        let temp = if t <= 0x7fff {
-            MAX_16 - t as i16
-        } else {
-            *ov = true;
-            0
-        };
-        pred_err = mult(pred_err, temp, ov);
+        let temp = if t <= 0x7fff { MAX_16 - t as i16 } else { 0 };
+        pred_err = mult(pred_err, temp);
     }
     let (log_pg_e, log_pg_m) = log2(pred_err as i32);
-    let mut log_pg = shl(log_pg_e.wrapping_sub(15), 12, ov);
-    log_pg = shr(
-        sub(0, add(log_pg, shr(log_pg_m, 15 - 12, ov), ov), ov),
-        1,
-        ov,
-    );
-    st.log_pg_mean = add(mult(29491, st.log_pg_mean, ov), mult(3277, log_pg, ov), ov);
+    let mut log_pg = shl(log_pg_e.wrapping_sub(15), 12);
+    log_pg = shr(sub(0, add(log_pg, shr(log_pg_m, 15 - 12))), 1);
+    st.log_pg_mean = add(mult(29491, st.log_pg_mean), mult(3277, log_pg));
 
     l_log_en_int = l_shr(l_log_en_int, 10);
-    l_log_en_int = l_add(l_log_en_int, 4 * 65536, ov);
-    l_log_en_int = l_sub(l_log_en_int, l_shl(log_pg as i32, 4), ov);
-    l_log_en_int = l_add(l_log_en_int, l_shl(st.log_en_adjust as i32, 5), ov);
+    l_log_en_int = l_add(l_log_en_int, 4 * 65536);
+    l_log_en_int = l_sub(l_log_en_int, l_shl(log_pg as i32, 4));
+    l_log_en_int = l_add(l_log_en_int, l_shl(st.log_en_adjust as i32, 5));
     let log_en_int_e = (l_log_en_int >> 16) as i16;
-    let log_en_int_m = l_shr(l_sub(l_log_en_int, (log_en_int_e as i32) << 16, ov), 1) as i16;
-    let level = crate::math::pow2(log_en_int_e, log_en_int_m, ov) as i16;
+    let log_en_int_m = l_shr(l_sub(l_log_en_int, (log_en_int_e as i32) << 16), 1) as i16;
+    let level = crate::math::pow2(log_en_int_e, log_en_int_m) as i16;
 
     let mut ex = [0i16; L_SUBFR];
     for i in 0..4 {
-        build_cn_code(&mut st.l_pn_seed_rx, &mut ex, ov);
+        build_cn_code(&mut st.l_pn_seed_rx, &mut ex);
         for e in ex.iter_mut().rev() {
-            *e = mult(level, *e, ov);
+            *e = mult(level, *e);
         }
         let out = &mut synth[i * L_SUBFR..(i + 1) * L_SUBFR];
         crate::post::filt::syn_filt(&acoeff_variab, &ex, out, L_SUBFR, mem_syn, true);
@@ -472,20 +417,14 @@ pub(crate) fn dtx_dec(
             n if n <= 0 => 8,
             n => n,
         };
-        let t = (tmp_int_length as i32) << 10;
-        let temp = if t != t as i16 as i32 {
-            *ov = true;
-            if tmp_int_length > 0 { MAX_16 } else { MIN_16 }
-        } else {
-            t as i16
-        };
+        let temp = shl(tmp_int_length, 10);
         st.true_sid_period_inv = div_s(1 << 10, temp);
         st.since_last_sid = 0;
         st.lsp_old = st.lsp;
         st.old_log_en = st.log_en;
         // subtract 1/8 in Q11 (-6/8 dB): TS 26.073 saturates and lets it go negative
         // (opencore clamps at 0: a decoder that mutes twice with a low CN energy then differs)
-        st.log_en = sub(st.log_en, 256, ov);
+        st.log_en = sub(st.log_en, 256);
     }
 
     if st.sid_frame != 0 && (st.valid_data != 0 || st.dtx_hangover_added != 0) {
@@ -509,12 +448,12 @@ pub(crate) fn pseudonoise(shift_reg: &mut i32, no_bits: i16) -> i16 {
 }
 
 /// `build_CN_code`: random 10-pulse innovation for comfort noise.
-pub(crate) fn build_cn_code(seed: &mut i32, cod: &mut [i16; L_SUBFR], ov: &mut Flag) {
+pub(crate) fn build_cn_code(seed: &mut i32, cod: &mut [i16; L_SUBFR]) {
     cod.fill(0);
     for k in 0..10i16 {
         let i = pseudonoise(seed, 2);
-        let temp = l_mult(i, 10, ov) as i16;
-        let i = add(temp >> 1, k, ov) as usize;
+        let temp = l_mult(i, 10) as i16;
+        let i = add(temp >> 1, k) as usize;
         let j = pseudonoise(seed, 1);
         cod[i] = if j > 0 { 4096 } else { -4096 };
     }
@@ -527,10 +466,9 @@ pub(crate) fn build_cn_param(
     param_size_table: &[i16],
     parm: &mut [i16],
     window_200_40: &[i16],
-    ov: &mut Flag,
 ) {
-    let t = l_mult(*seed, 31821, ov) >> 1;
-    *seed = l_add(t, 13849, ov) as i16;
+    let t = l_mult(*seed, 31821) >> 1;
+    *seed = l_add(t, 13849) as i16;
     let start = (*seed & 0x7f) as usize;
     for i in 0..n_param {
         let mask = !(0xFFFFi32 << param_size_table[i]) as i16;
@@ -539,14 +477,14 @@ pub(crate) fn build_cn_param(
 }
 
 /// `A_Refl`: LPC coefficients `a` to reflection coefficients `refl` (zeroed if unstable).
-pub(crate) fn a_refl(a: &[i16; M], refl: &mut [i16; M], ov: &mut Flag) {
-    a_refl_impl(a, refl, ov);
+pub(crate) fn a_refl(a: &[i16; M], refl: &mut [i16; M]) {
+    a_refl_impl(a, refl);
 }
 
 /// Returns `true` if the inner loop bailed out early. In C that path then copies elements of the
 /// uninitialised local `bState` into `aState` (undefined behaviour; confirmed with valgrind);
 /// here `b_state` is zero-initialised, so the result is deterministic.
-fn a_refl_impl(a: &[i16; M], refl: &mut [i16; M], ov: &mut Flag) -> bool {
+fn a_refl_impl(a: &[i16; M], refl: &mut [i16; M]) -> bool {
     let mut undefined_in_c = false;
     let mut a_state = *a;
     let mut b_state = [0i16; M];
@@ -555,19 +493,19 @@ fn a_refl_impl(a: &[i16; M], refl: &mut [i16; M], ov: &mut Flag) -> bool {
             refl.fill(0);
             break;
         }
-        refl[i] = shl(a_state[i], 3, ov);
-        let t = l_mult(refl[i], refl[i], ov);
-        let mut acc = l_sub(MAX_32, t, ov);
+        refl[i] = shl(a_state[i], 3);
+        let t = l_mult(refl[i], refl[i]);
+        let mut acc = l_sub(MAX_32, t);
         let norm_shift = norm_l(acc);
         let scale = 15 - norm_shift;
         acc = l_shl(acc, norm_shift);
-        let norm_prod = round(acc, ov);
+        let norm_prod = round(acc);
         let mult = div_s(16384, norm_prod);
         for j in 0..i {
             let mut acc = (a_state[j] as i32) << 16;
-            acc = l_msu(acc, refl[i], a_state[i - j - 1], ov);
-            let temp = round(acc, ov);
-            let mut t = l_mult(mult, temp, ov);
+            acc = l_msu(acc, refl[i], a_state[i - j - 1]);
+            let temp = round(acc);
+            let mut t = l_mult(mult, temp);
             t = l_shr_r(t, scale);
             let abs = {
                 let y = t.wrapping_sub((t < 0) as i32);
@@ -720,28 +658,24 @@ mod vs_ref {
                     r.data_updated = (g.u64() % 2) as i16;
                     c.data_updated = r.data_updated;
                 }
-                let (mut ro, mut co) = (false, 0);
-                let rs = r.rx_dtx_handler(ft, &mut ro);
+                let (_ro, mut co) = (false, 0);
+                let rs = r.rx_dtx_handler(ft);
                 let cs = unsafe { rx_dtx_handler(&mut c, ft as i32, &mut co) };
                 r.dtx_global_state = rs;
                 c.dtx_global_state = cs;
-                assert_eq!(
-                    (rs as i32, ro),
-                    (cs, co != 0),
-                    "rx_dtx_handler run {run} step {step}"
-                );
+                assert_eq!((rs as i32), (cs), "rx_dtx_handler run {run} step {step}");
 
                 let mut lsf = [0i16; M];
                 lsf.iter_mut().for_each(|x| *x = g.i16() & 0x3fff);
                 let mut frame = [0i16; L_FRAME];
                 let amp = 1i16 << (g.u64() % 16);
                 frame.iter_mut().for_each(|x| *x = g.i16() % amp.max(1));
-                let (mut ro, mut co) = (false, 0);
-                r.activity_update(&lsf, &frame, &mut ro);
+                let (_ro, mut co) = (false, 0);
+                r.activity_update(&lsf, &frame);
                 unsafe {
                     dtx_dec_activity_update(&mut c, lsf.as_mut_ptr(), frame.as_mut_ptr(), &mut co)
                 };
-                assert_eq!(ro, co != 0, "activity_update overflow");
+
                 assert_eq!(CDtxDecState::from(&r), c, "state run {run} step {step}");
             }
         }
@@ -761,24 +695,17 @@ mod vs_ref {
             assert_eq!(rs, cs);
 
             let (mut rc, mut cc) = ([0i16; L_SUBFR], [0i16; L_SUBFR]);
-            let (mut ro, mut co) = (false, 0);
-            build_cn_code(&mut rs, &mut rc, &mut ro);
+            let (_ro, mut co) = (false, 0);
+            build_cn_code(&mut rs, &mut rc);
             unsafe { build_CN_code(&mut cs, cc.as_mut_ptr(), &mut co) };
-            assert_eq!((rc, rs, ro), (cc, cs, co != 0));
+            assert_eq!((rc, rs), (cc, cs));
 
             let mut rseed = g.i16();
             let mut cseed = rseed;
             let n = (g.u64() % (sizes.len() as u64 + 1)) as usize;
             let (mut rp, mut cp) = ([0i16; 57], [0i16; 57]);
-            let (mut ro, mut co) = (false, 0);
-            build_cn_param(
-                &mut rseed,
-                n,
-                sizes,
-                &mut rp,
-                &crate::tables::WINDOW_200_40,
-                &mut ro,
-            );
+            let (_ro, mut co) = (false, 0);
+            build_cn_param(&mut rseed, n, sizes, &mut rp, &crate::tables::WINDOW_200_40);
             unsafe {
                 build_CN_param(
                     &mut cseed,
@@ -789,7 +716,7 @@ mod vs_ref {
                     &mut co,
                 )
             };
-            assert_eq!((rp, rseed, ro), (cp, cseed, co != 0));
+            assert_eq!((rp, rseed), (cp, cseed));
         }
     }
 
@@ -822,19 +749,19 @@ mod vs_ref {
                     }
                 };
                 let mut az = [0i16; M + 1];
-                let mut o = false;
-                crate::lpc::lsp_az(&lsp, &mut az, &mut o);
+                let _o = false;
+                crate::lpc::lsp_az(&lsp, &mut az);
                 a.copy_from_slice(&az[1..]);
             }
             let (mut rr, mut cr) = ([0i16; M], [0i16; M]);
-            let (mut ro, mut co) = (false, 0);
+            let (_ro, mut co) = (false, 0);
             let mut ac = a;
-            if a_refl_impl(&a, &mut rr, &mut ro) {
+            if a_refl_impl(&a, &mut rr) {
                 undefined += 1; // C reads uninitialised memory here: nothing to compare against
                 continue;
             }
             unsafe { A_Refl(ac.as_mut_ptr(), cr.as_mut_ptr(), &mut co) };
-            assert_eq!((rr, ro), (cr, co != 0), "A_Refl({a:?})");
+            assert_eq!((rr), (cr), "A_Refl({a:?})");
         }
         eprintln!("A_Refl: {undefined}/{N} inputs hit C's undefined path (skipped)");
         assert!(undefined < N / 10, "too few comparable cases");

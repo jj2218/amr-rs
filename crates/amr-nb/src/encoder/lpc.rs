@@ -10,10 +10,11 @@ pub(crate) use crate::simd::{vq_pair, vq_pair_s, vq_subvec3, vq_subvec4};
 
 use super::layout::{Soa, cols, first_min, soa};
 use crate::basic_op::{
-    Flag, MAX_32, MIN_16, abs_s, add, div_32, div_s, l_abs, l_comp, l_extract, l_mac, l_msu,
-    l_mult, l_shl, l_shr, mpy_32, mpy_32_16, negate, norm_l, norm_s, round, shl, shr, sub,
+    MAX_32, MIN_16, abs_s, add, div_32, div_s, l_abs, l_comp, l_extract, l_mac, l_msu, l_mult,
+    l_negate, l_shl, l_shr, mpy_32, mpy_32_16, negate, norm_l, norm_s, round, shl, shr, sub,
 };
 use crate::cnst::{CodecMode, M, MP1};
+use crate::lpc::LSF_GAP;
 use crate::lpc::{
     int_lpc_1and3, int_lpc_1and3_2, int_lpc_1to3, int_lpc_1to3_2, lsf_lsp, lsp_lsf, reorder_lsf,
 };
@@ -25,7 +26,6 @@ use crate::tables::{
 
 /// LP analysis window length.
 pub(crate) const L_WINDOW: usize = 240;
-const LSF_GAP: i16 = 205;
 const LSP_PRED_FAC_MR122: i32 = 21299;
 const GRID_POINTS: usize = 60;
 const NC: usize = M / 2;
@@ -106,7 +106,6 @@ pub(crate) fn levinson(
     rl: &[i16],
     a: &mut [i16],
     rc: &mut [i16; 4],
-    ov: &mut Flag,
 ) {
     let mut ah = [0i16; M + 1];
     let mut al = [0i16; M + 1];
@@ -115,12 +114,12 @@ pub(crate) fn levinson(
 
     let t1 = ((rh[1] as i32) << 16).wrapping_add((rl[1] as i32) << 1);
     let t2 = l_abs(t1);
-    let mut t0 = div_32(t2, rh[0], rl[0], ov);
+    let mut t0 = div_32(t2, rh[0], rl[0]);
     if t1 > 0 {
         t0 = -t0; // L_negate: div_32's result is never MIN_32
     }
     let (mut kh, mut kl) = l_extract(t0);
-    rc[0] = round(t0, ov);
+    rc[0] = round(t0);
     t0 >>= 4;
     (ah[1], al[1]) = l_extract(t0);
     t0 = l_abs(mpy_32(kh, kl, kh, kl));
@@ -142,7 +141,7 @@ pub(crate) fn levinson(
         let t1 = ((rh[i] as i32) << 16).wrapping_add((rl[i] as i32) << 1);
         t0 = t0.wrapping_add(t1);
         let t1 = l_abs(t0);
-        let mut t2 = div_32(t1, alp_h, alp_l, ov);
+        let mut t2 = div_32(t1, alp_h, alp_l);
         if t0 > 0 {
             t2 = l_negate(t2);
         }
@@ -184,15 +183,9 @@ pub(crate) fn levinson(
     a[0] = 4096;
     for i in 1..=M {
         // TS 26.073 saturates |a| >= 8.0 (steady tones reach it); opencore wraps.
-        a[i] = round(l_shl(l_comp(ah[i], al[i], ov), 1), ov);
+        a[i] = round(l_shl(l_comp(ah[i], al[i]), 1));
         st.old_a[i] = a[i];
     }
-}
-
-/// `L_negate`.
-#[inline(always)]
-pub(super) fn l_negate(x: i32) -> i32 {
-    if x == i32::MIN { MAX_32 } else { -x }
 }
 
 /// `lpc`: LP analysis of one frame into `a` (4 × `MP1`; only the subframes the mode analyses
@@ -204,7 +197,6 @@ pub(crate) fn lpc(
     x: &[i16],
     x_12k2: &[i16],
     a: &mut [i16; 4 * MP1],
-    ov: &mut Flag,
 ) {
     let mut rc = [0i16; 4];
     let mut r_low = [0i16; MP1];
@@ -212,14 +204,14 @@ pub(crate) fn lpc(
     if mode == CodecMode::MR122 {
         autocorr(x_12k2, M, &mut r_high, &mut r_low, &WINDOW_160_80);
         lag_window(M, &mut r_high, &mut r_low);
-        levinson(st, &r_high, &r_low, &mut a[MP1..2 * MP1], &mut rc, ov);
+        levinson(st, &r_high, &r_low, &mut a[MP1..2 * MP1], &mut rc);
         autocorr(x_12k2, M, &mut r_high, &mut r_low, &WINDOW_232_8);
         lag_window(M, &mut r_high, &mut r_low);
-        levinson(st, &r_high, &r_low, &mut a[3 * MP1..], &mut rc, ov);
+        levinson(st, &r_high, &r_low, &mut a[3 * MP1..], &mut rc);
     } else {
         autocorr(x, M, &mut r_high, &mut r_low, &WINDOW_200_40);
         lag_window(M, &mut r_high, &mut r_low);
-        levinson(st, &r_high, &r_low, &mut a[3 * MP1..], &mut rc, ov);
+        levinson(st, &r_high, &r_low, &mut a[3 * MP1..], &mut rc);
     }
 }
 
@@ -278,22 +270,21 @@ fn chebps_checked(x: i16, f: &[i16; NC + 1], n: usize) -> i16 {
 /// `Chebps` as TS 26.073's operator chain (saturating; opencore wraps): `chebps`' fallback.
 #[cold]
 pub(super) fn chebps_exact(x: i16, f: &[i16; NC + 1], n: usize) -> i16 {
-    let ov = &mut false;
     let (mut b2_h, mut b2_l) = (256i16, 0i16);
-    let mut t0 = l_mac(l_mult(x, 512, ov), f[1], 8192, ov);
+    let mut t0 = l_mac(l_mult(x, 512), f[1], 8192);
     let (mut b1_h, mut b1_l) = l_extract(t0);
     for &fi in &f[2..n] {
-        t0 = l_shl(mpy_32_16(b1_h, b1_l, x, ov), 1);
-        t0 = l_mac(t0, b2_h, MIN_16, ov);
-        t0 = l_msu(t0, b2_l, 1, ov);
-        t0 = l_mac(t0, fi, 8192, ov);
+        t0 = l_shl(mpy_32_16(b1_h, b1_l, x), 1);
+        t0 = l_mac(t0, b2_h, MIN_16);
+        t0 = l_msu(t0, b2_l, 1);
+        t0 = l_mac(t0, fi, 8192);
         let (b0_h, b0_l) = l_extract(t0);
         (b2_h, b2_l, b1_h, b1_l) = (b1_h, b1_l, b0_h, b0_l);
     }
-    t0 = mpy_32_16(b1_h, b1_l, x, ov);
-    t0 = l_mac(t0, b2_h, MIN_16, ov);
-    t0 = l_msu(t0, b2_l, 1, ov);
-    t0 = l_mac(t0, f[n], 4096, ov);
+    t0 = mpy_32_16(b1_h, b1_l, x);
+    t0 = l_mac(t0, b2_h, MIN_16);
+    t0 = l_msu(t0, b2_l, 1);
+    t0 = l_mac(t0, f[n], 4096);
     (l_shl(t0, 6) >> 16) as i16
 }
 
@@ -301,16 +292,15 @@ pub(super) fn chebps_exact(x: i16, f: &[i16; NC + 1], n: usize) -> i16 {
 /// found. TS 26.073's operators (saturating; opencore wraps in the polynomials and the root
 /// interpolation).
 pub(crate) fn az_lsp(a: &[i16], lsp: &mut [i16], old_lsp: &[i16]) {
-    let ov = &mut false;
     let mut f1 = [0i16; NC + 1];
     let mut f2 = [0i16; NC + 1];
     f1[0] = 1024;
     f2[0] = 1024;
     for i in 0..NC {
-        let x = (l_mac(l_mult(a[i + 1], 8192, ov), a[M - i], 8192, ov) >> 16) as i16;
-        f1[i + 1] = sub(x, f1[i], ov);
-        let y = (l_msu(l_mult(a[i + 1], 8192, ov), a[M - i], 8192, ov) >> 16) as i16;
-        f2[i + 1] = add(y, f2[i], ov);
+        let x = (l_mac(l_mult(a[i + 1], 8192), a[M - i], 8192) >> 16) as i16;
+        f1[i + 1] = sub(x, f1[i]);
+        let y = (l_msu(l_mult(a[i + 1], 8192), a[M - i], 8192) >> 16) as i16;
+        f2[i + 1] = add(y, f2[i]);
     }
     let mut nf = 0usize;
     let mut ip = false;
@@ -324,11 +314,11 @@ pub(crate) fn az_lsp(a: &[i16], lsp: &mut [i16], old_lsp: &[i16]) {
         let mut yhigh = ylow;
         xlow = GRID[j];
         ylow = chebps(xlow, coef, NC);
-        if l_mult(ylow, yhigh, ov) <= 0 {
+        if l_mult(ylow, yhigh) <= 0 {
             for _ in 0..4 {
-                let xmid = add(shr(xlow, 1, ov), shr(xhigh, 1, ov), ov);
+                let xmid = add(shr(xlow, 1), shr(xhigh, 1));
                 let ymid = chebps(xmid, coef, NC);
-                if l_mult(ylow, ymid, ov) <= 0 {
+                if l_mult(ylow, ymid) <= 0 {
                     yhigh = ymid;
                     xhigh = xmid;
                 } else {
@@ -336,21 +326,21 @@ pub(crate) fn az_lsp(a: &[i16], lsp: &mut [i16], old_lsp: &[i16]) {
                     xlow = xmid;
                 }
             }
-            let x = sub(xhigh, xlow, ov);
-            let mut y = sub(yhigh, ylow, ov);
+            let x = sub(xhigh, xlow);
+            let mut y = sub(yhigh, ylow);
             let xint = if y == 0 {
                 xlow
             } else {
                 let sign = y;
                 y = abs_s(y);
                 let exp = norm_s(y);
-                y = shl(y, exp, ov);
+                y = shl(y, exp);
                 y = div_s(16383, y);
-                y = l_shr(l_mult(x, y, ov), sub(20, exp, ov)) as i16;
+                y = l_shr(l_mult(x, y), sub(20, exp)) as i16;
                 if sign < 0 {
                     y = negate(y);
                 }
-                sub(xlow, l_shr(l_mult(ylow, y, ov), 11) as i16, ov)
+                sub(xlow, l_shr(l_mult(ylow, y), 11) as i16)
             };
             lsp[nf] = xint;
             xlow = xint;
@@ -450,14 +440,13 @@ pub(crate) fn q_plsf_3(
     lsp1_q: &mut [i16],
     indice: &mut [i16],
     pred_init_i: &mut i16,
-    ov: &mut Flag,
 ) {
     let mut lsf1 = [0i16; M];
     let mut wf1 = [0i16; M];
     let mut lsf_p = [0i16; M];
     let mut lsf_r1 = [0i16; M];
     let mut lsf1_q = [0i16; M];
-    lsp_lsf(lsp1, &mut lsf1, M, ov);
+    lsp_lsf(lsp1, &mut lsf1, M);
     lsf_wt(&lsf1, &mut wf1);
     if mode != CodecMode::MRDTX {
         for i in 0..M {
@@ -501,8 +490,8 @@ pub(crate) fn q_plsf_3(
         lsf1_q[i] = lsf_r1[i].wrapping_add(lsf_p[i]);
         st.past_rq[i] = lsf_r1[i];
     }
-    reorder_lsf(&mut lsf1_q, LSF_GAP, M, ov);
-    lsf_lsp(&lsf1_q, lsp1_q, M, ov);
+    reorder_lsf(&mut lsf1_q, LSF_GAP, M);
+    lsf_lsp(&lsf1_q, lsp1_q, M);
 }
 
 /// `Vq_subvec`: joint 2+2-dimensional VQ of two LSF residual pairs (with early exits).
@@ -735,7 +724,6 @@ pub(crate) fn q_plsf_5(
     lsp1_q: &mut [i16],
     lsp2_q: &mut [i16],
     indice: &mut [i16],
-    ov: &mut Flag,
 ) {
     let mut lsf1 = [0i16; M];
     let mut lsf2 = [0i16; M];
@@ -746,8 +734,8 @@ pub(crate) fn q_plsf_5(
     let mut lsf_r2 = [0i16; M];
     let mut lsf1_q = [0i16; M];
     let mut lsf2_q = [0i16; M];
-    lsp_lsf(lsp1, &mut lsf1, M, ov);
-    lsp_lsf(lsp2, &mut lsf2, M, ov);
+    lsp_lsf(lsp1, &mut lsf1, M);
+    lsp_lsf(lsp2, &mut lsf2, M);
     lsf_wt(&lsf1, &mut wf1);
     lsf_wt(&lsf2, &mut wf2);
     for i in 0..M {
@@ -774,10 +762,10 @@ pub(crate) fn q_plsf_5(
         lsf2_q[i] = lsf_r2[i].wrapping_add(lsf_p[i]);
         st.past_rq[i] = lsf_r2[i];
     }
-    reorder_lsf(&mut lsf1_q, LSF_GAP, M, ov);
-    reorder_lsf(&mut lsf2_q, LSF_GAP, M, ov);
-    lsf_lsp(&lsf1_q, lsp1_q, M, ov);
-    lsf_lsp(&lsf2_q, lsp2_q, M, ov);
+    reorder_lsf(&mut lsf1_q, LSF_GAP, M);
+    reorder_lsf(&mut lsf2_q, LSF_GAP, M);
+    lsf_lsp(&lsf1_q, lsp1_q, M);
+    lsf_lsp(&lsf2_q, lsp2_q, M);
 }
 
 /// `lspState`.
@@ -809,7 +797,6 @@ pub(crate) fn lsp(
     az_q: &mut [i16; 4 * MP1],
     lsp_new: &mut [i16; M],
     ana: &mut [i16],
-    ov: &mut Flag,
 ) -> usize {
     let mut lsp_new_q = [0i16; M];
     let mut written = 0;
@@ -818,7 +805,7 @@ pub(crate) fn lsp(
         let mut lsp_mid_q = [0i16; M];
         az_lsp(&az[MP1..2 * MP1], &mut lsp_mid, &st.lsp_old);
         az_lsp(&az[3 * MP1..], lsp_new, &lsp_mid);
-        int_lpc_1and3_2(&st.lsp_old, &lsp_mid, lsp_new, az, ov);
+        int_lpc_1and3_2(&st.lsp_old, &lsp_mid, lsp_new, az);
         if used_mode != CodecMode::MRDTX {
             q_plsf_5(
                 &mut st.q_st,
@@ -827,14 +814,13 @@ pub(crate) fn lsp(
                 &mut lsp_mid_q,
                 &mut lsp_new_q,
                 ana,
-                ov,
             );
-            int_lpc_1and3(&st.lsp_old_q, &lsp_mid_q, &lsp_new_q, az_q, ov);
+            int_lpc_1and3(&st.lsp_old_q, &lsp_mid_q, &lsp_new_q, az_q);
             written = 5;
         }
     } else {
         az_lsp(&az[3 * MP1..], lsp_new, &st.lsp_old);
-        int_lpc_1to3_2(&st.lsp_old, lsp_new, az, ov);
+        int_lpc_1to3_2(&st.lsp_old, lsp_new, az);
         if used_mode != CodecMode::MRDTX {
             let mut pred_init_i = 0;
             q_plsf_3(
@@ -844,9 +830,8 @@ pub(crate) fn lsp(
                 &mut lsp_new_q,
                 ana,
                 &mut pred_init_i,
-                ov,
             );
-            int_lpc_1to3(&st.lsp_old_q, &lsp_new_q, az_q, ov);
+            int_lpc_1to3(&st.lsp_old_q, &lsp_new_q, az_q);
             written = 3;
         }
     }

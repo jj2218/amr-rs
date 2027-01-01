@@ -26,8 +26,8 @@ fn g_pitch_vs_ref() {
         signal(&mut g, &mut y1);
         let mode = mode_of(&mut g);
         let (mut rg, mut cg) = ([0i16; 6], [0i16; 6]);
-        let (mut ov, mut o) = (false, 0);
-        let r = g_pitch(mode, &xn, &y1, &mut rg, L_SUBFR, &mut ov);
+        let mut o = 0;
+        let r = g_pitch(mode, &xn, &y1, &mut rg);
         let c = unsafe {
             c_g_pitch(
                 mode as i32,
@@ -38,7 +38,6 @@ fn g_pitch_vs_ref() {
                 &mut o,
             )
         };
-        let _ = (ov, o); // the reference's flag is global and sticky: values only
         assert_eq!((r, rg), (c, cg), "{mode:?} {xn:?} {y1:?}");
     }
 }

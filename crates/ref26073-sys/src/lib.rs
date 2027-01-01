@@ -4,47 +4,38 @@
 //! here, once, with the reference signature (`Word16 = i16`, `Word32 = i32`, `Flag = i32`,
 //! `enum Mode` = `i32`, a state struct = `c_void`: callers `.cast()` their `#[repr(C)]` mirror).
 //!
-//! The reference keeps its overflow flag in one global (`ref_Overflow`), shared by every
-//! thread: hold [`lock`] while calling into it (tests run in parallel).
+//! The reference's global overflow flag is one per thread here (build.rs), so tests call it in
+//! parallel.
 #![allow(non_upper_case_globals, non_snake_case)]
 
 /// The workbench's `.cache/` (the main checkout's from a git worktree): the downloads.
 pub const CACHE_DIR: &str = env!("CACHE_DIR");
 
 use std::ffi::c_void;
-use std::sync::{Mutex, MutexGuard};
 
 unsafe extern "C" {
-    /// The reference's global overflow flag (`Flag Overflow` in basicop2.c).
-    pub static mut ref_Overflow: i32;
+    /// The calling thread's overflow flag (`Flag Overflow` in basicop2.c; build.rs adds this).
+    fn ref_overflow_flag() -> *mut i32;
 }
 
-static LOCK: Mutex<()> = Mutex::new(());
-
-/// Serialises use of the reference code (its global flag); a panicking holder doesn't poison it.
-pub fn lock() -> MutexGuard<'static, ()> {
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Reads the global overflow flag (hold [`lock`]).
+/// This thread's overflow flag.
 pub fn overflow() -> bool {
-    // SAFETY: a plain int the C code reads and writes; callers hold `lock`.
-    unsafe { ref_Overflow != 0 }
+    // SAFETY: a plain int of this thread.
+    unsafe { *ref_overflow_flag() != 0 }
 }
 
-/// Clears the global overflow flag (hold [`lock`]).
+/// Clears this thread's overflow flag.
 pub fn clear_overflow() {
     // SAFETY: as `overflow`.
-    unsafe { ref_Overflow = 0 }
+    unsafe { *ref_overflow_flag() = 0 }
 }
 
-/// Runs `f` (calls into the reference) under [`lock`] with the global flag cleared, then ORs the
+/// Runs `f` (calls into the reference) with this thread's flag cleared, then ORs the
 /// flag into `*o` unless `o` is null: sticky, as the C's global and the ports' `Flag *` are.
 ///
 /// # Safety
 /// `o` is null or valid for reads and writes.
 pub unsafe fn with_ref<T>(o: *mut i32, f: impl FnOnce() -> T) -> T {
-    let _l = lock();
     clear_overflow();
     let r = f();
     if !o.is_null() {
@@ -63,7 +54,7 @@ const RX_NO_DATA: i32 = 7;
 
 /// The reference decoder (`Speech_Decode_Frame`) as `decoder.c` drives it: a NO_DATA frame takes
 /// the previous frame's mode (the reference never initialises it, `sp_dec.h`: MR475 here, as
-/// the Rust decoder). No homing: callers stop at a homing frame. Each call holds [`lock`].
+/// the Rust decoder). No homing: callers stop at a homing frame.
 pub struct Decoder {
     st: *mut c_void,
     prev_mode: i32,
@@ -72,7 +63,6 @@ pub struct Decoder {
 impl Decoder {
     pub fn new() -> Self {
         let mut st = std::ptr::null_mut();
-        let _l = lock();
         // SAFETY: the init writes a freshly allocated state into `st`.
         let e = unsafe { ref_Speech_Decode_Frame_init(&mut st, c"Decoder".as_ptr().cast()) };
         assert!(e == 0 && !st.is_null(), "Speech_Decode_Frame_init: {e}");
@@ -94,7 +84,6 @@ impl Decoder {
         };
         self.prev_mode = mode;
         let mut serial = *bits;
-        let _l = lock();
         // SAFETY: `serial` holds the largest frame's bits, `out` one frame, `st` is live.
         unsafe {
             ref_Speech_Decode_Frame(
@@ -116,7 +105,6 @@ impl Default for Decoder {
 
 impl Drop for Decoder {
     fn drop(&mut self) {
-        let _l = lock();
         // SAFETY: `st` came from the init and is freed once.
         unsafe { ref_Speech_Decode_Frame_exit(&mut self.st) };
     }
@@ -131,8 +119,7 @@ pub enum Dtx {
 }
 
 /// The reference encoder (`Speech_Encode_Frame` + `sid_sync`) as `coder.c` drives it: the TX
-/// frame type beside the bits. No homing: callers stop at a homing frame. Each call holds
-/// [`lock`].
+/// frame type beside the bits. No homing: callers stop at a homing frame.
 pub struct Encoder {
     st: *mut c_void,
     sid: *mut c_void,
@@ -148,7 +135,6 @@ impl Encoder {
         } else {
             ref_Speech_Encode_Frame_init
         };
-        let _l = lock();
         // SAFETY: each init writes a freshly allocated state.
         let e = unsafe {
             init(
@@ -175,7 +161,6 @@ impl Encoder {
         } else {
             ref_Speech_Encode_Frame
         };
-        let _l = lock();
         // SAFETY: `pcm` holds one frame, `serial` the largest frame's bits, the states are live
         // and `st` came from the same build's init.
         unsafe {
@@ -199,7 +184,6 @@ impl Drop for Encoder {
         } else {
             ref_Speech_Encode_Frame_exit
         };
-        let _l = lock();
         // SAFETY: the states came from the inits (`st` from the same build's) and are freed once.
         unsafe {
             exit(&mut self.st);

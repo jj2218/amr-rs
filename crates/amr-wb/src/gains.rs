@@ -7,17 +7,36 @@ use crate::tables::*;
 
 const MEAN_ENER: i16 = 30;
 
-/// Gain decoder memory (`dec_gain[23]` in the C): past quantised energies `[0..4]`, past pitch
-/// gain `[4]`, past code gain `[5]`, previous code gain `[6]`, pitch-gain buffer `[7..12]`,
-/// code-gain buffer `[12..17]`, the pitch gains `lagconceal` reads `[17..22]`.
-pub(crate) type GainMem = [i16; 23];
-pub(crate) const PBUF2: usize = 17;
+/// Gain decoder memory (`dec_gain[23]` in the C). The histories run oldest first.
+#[derive(Clone)]
+pub(crate) struct GainMem {
+    /// Past quantised energies, newest first.
+    past_qua_en: [i16; 4],
+    /// The last good frame's code gain.
+    prev_gc: i16,
+    pbuf: [i16; 5],
+    gbuf: [i16; 5],
+    /// The good frames' pitch gains (`lagconceal`).
+    pub(crate) pbuf2: [i16; 5],
+}
 
-/// `dec_gain2_amr_wb_init`.
-pub(crate) fn dec_gain2_amr_wb_init(mem: &mut GainMem) {
-    mem[..4].fill(-14336);
-    mem[4..22].fill(0);
-    mem[22] = 21845;
+impl GainMem {
+    /// `dec_gain2_amr_wb_init`.
+    pub(crate) fn new() -> Self {
+        Self {
+            past_qua_en: [-14336; 4],
+            prev_gc: 0,
+            pbuf: [0; 5],
+            gbuf: [0; 5],
+            pbuf2: [0; 5],
+        }
+    }
+}
+
+/// Appends `v` to a history, dropping its oldest value.
+fn push(buf: &mut [i16; 5], v: i16) {
+    buf.copy_within(1.., 0);
+    buf[4] = v;
 }
 
 /// `dec_gain2_amr_wb`: (gain_pit Q14, gain_cod Q16) for one subframe.
@@ -33,11 +52,6 @@ pub(crate) fn dec_gain2_amr_wb(
     vad_hist: i16,
     mem: &mut GainMem,
 ) -> (i16, i32) {
-    const PAST_GAIN_PIT: usize = 4;
-    const PAST_GAIN_CODE: usize = 5;
-    const PREV_GC: usize = 6;
-    const PBUF: usize = 7;
-    const GBUF: usize = 12;
     let mut exp = 0i16;
     let mut l = dot_product12(code, code, &mut exp);
     exp = exp.wrapping_sub(24);
@@ -46,40 +60,33 @@ pub(crate) fn dec_gain2_amr_wb(
     let st = state as usize;
 
     if bfi {
-        mem[PAST_GAIN_PIT] = median5(mem, PBUF + 2).min(15565);
-        let gain_pit = if unusable_frame {
-            mult_int16(PDOWN_UNUSABLE[st], mem[PAST_GAIN_PIT])
+        let (pdown, cdown) = if unusable_frame {
+            (PDOWN_UNUSABLE[st], CDOWN_UNUSABLE[st])
         } else {
-            mult_int16(PDOWN_USABLE[st], mem[PAST_GAIN_PIT])
+            (PDOWN_USABLE[st], CDOWN_USABLE[st])
         };
-        let tmp = median5(mem, GBUF + 2);
-        mem[PAST_GAIN_CODE] = if vad_hist > 2 {
-            tmp
-        } else if unusable_frame {
-            mult_int16(CDOWN_UNUSABLE[st], tmp)
-        } else {
-            mult_int16(CDOWN_USABLE[st], tmp)
-        };
+        let past_gain_pit = median5(&mem.pbuf).min(15565);
+        let mut past_gain_code = median5(&mem.gbuf);
+        if vad_hist <= 2 {
+            past_gain_code = mult_int16(cdown, past_gain_code);
+        }
         // the mean of the past energies, -3 dB, as TS 26.173 (opencore: sum / 8, and its
         // pipelined copy keeps q[3] instead of shifting it)
-        let q = &mut mem[..4];
-        let sum = q[0] as i32 + q[1] as i32 + q[2] as i32 + q[3] as i32;
-        let qua_ener = ((sum >> 2) as i16).wrapping_sub(3072).max(-14336);
+        let q = &mut mem.past_qua_en;
+        let sum: i32 = q.iter().map(|&v| v as i32).sum();
         q.copy_within(0..3, 1);
-        q[0] = qua_ener;
-        mem.copy_within(GBUF + 1..GBUF + 5, GBUF);
-        mem.copy_within(PBUF + 1..PBUF + 5, PBUF);
-        mem[GBUF + 4] = mem[PAST_GAIN_CODE];
-        mem[PBUF + 4] = mem[PAST_GAIN_PIT];
+        q[0] = ((sum >> 2) as i16).wrapping_sub(3072).max(-14336);
+        push(&mut mem.gbuf, past_gain_code);
+        push(&mut mem.pbuf, past_gain_pit);
         return (
-            gain_pit,
-            mul_16by16_to_int32(mem[PAST_GAIN_CODE], gcode_inov),
+            mult_int16(pdown, past_gain_pit),
+            mul_16by16_to_int32(past_gain_code, gcode_inov),
         );
     }
 
     let mut l = shl_int32(l_deposit_h(MEAN_ENER), 8);
     for k in 0..4 {
-        l = mac_16by16_to_int32(l, PRED[k], mem[k]);
+        l = mac_16by16_to_int32(l, PRED[k], mem.past_qua_en[k]);
     }
     let gcode0 = extract_h(l);
     let l = (gcode0 as i32 * 5443) >> 7;
@@ -98,28 +105,21 @@ pub(crate) fn dec_gain2_amr_wb(
         exp_gcode0.wrapping_add(4),
     );
     if prev_bfi {
-        let l = mul_16by16_to_int32(mem[PREV_GC], 5120);
+        let l = mul_16by16_to_int32(mem.prev_gc, 5120);
         if gain_cod > l && gain_cod > 6_553_600 {
             gain_cod = l;
         }
     }
-    mem[PAST_GAIN_CODE] = amr_wb_round(shl_int32(gain_cod, 3));
-    mem[PAST_GAIN_PIT] = gain_pit;
-    mem[PREV_GC] = mem[PAST_GAIN_CODE];
-    // shift the histories (opencore's pipelined copy leaves [b1, b1, b2, b3], not the
-    // [b1, b2, b3, b4] of TS 26.173: wrong concealment gains after a bad frame)
-    for buf in [GBUF, PBUF, PBUF2] {
-        mem.copy_within(buf + 1..buf + 5, buf);
-    }
-    mem[GBUF + 4] = mem[PAST_GAIN_CODE];
-    mem[PBUF + 4] = mem[PAST_GAIN_PIT];
-    mem[PBUF2 + 4] = mem[PAST_GAIN_PIT];
+    mem.prev_gc = amr_wb_round(shl_int32(gain_cod, 3));
+    push(&mut mem.gbuf, mem.prev_gc);
+    push(&mut mem.pbuf, gain_pit);
+    push(&mut mem.pbuf2, gain_pit);
     let (hi, lo) = int32_to_dpf(gain_cod);
     let gain_cod = shl_int32(mpy_dpf_32_16_wrapping(hi, lo, gcode_inov), 3);
-    mem.copy_within(0..3, 1);
     let (mut e, mut f) = (0i16, 0i16);
     amrwb_log_2(g_code as i32, &mut e, &mut f);
     let e = e.wrapping_sub(11);
-    mem[0] = (mpy_dpf_32_16_wrapping(e, f, 24660) >> 3) as i16;
+    mem.past_qua_en.copy_within(0..3, 1);
+    mem.past_qua_en[0] = (mpy_dpf_32_16_wrapping(e, f, 24660) >> 3) as i16;
     (gain_pit, gain_cod)
 }

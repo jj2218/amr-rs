@@ -62,7 +62,6 @@ fn down_samp(sig: &[i16], sig_d: &mut [i16]) {
 mod vs_ref {
     use super::*;
     use crate::testutil::Rng;
-    use ref26173_sys::with_ref;
 
     use ref26173_sys::refwb_Decim_12k8;
 
@@ -89,12 +88,10 @@ mod vs_ref {
                 let (mut a, mut b) = ([0i16; 256], [0i16; 256]);
                 let mut xc = x.clone();
                 decim_12k8(&x, &mut a, &mut m);
-                with_ref(|| {
-                    // SAFETY: lg input samples, lg·4/5 outputs, the 30-word memory.
-                    unsafe {
-                        refwb_Decim_12k8(xc.as_mut_ptr(), lg as i16, b.as_mut_ptr(), c.as_mut_ptr())
-                    }
-                });
+                // SAFETY: lg input samples, lg·4/5 outputs, the 30-word memory.
+                unsafe {
+                    refwb_Decim_12k8(xc.as_mut_ptr(), lg as i16, b.as_mut_ptr(), c.as_mut_ptr())
+                }
                 assert_eq!((a, m), (b, c), "sequence {seq} call {call}");
             }
         }

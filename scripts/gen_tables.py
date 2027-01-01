@@ -70,7 +70,7 @@ def is_static(f, name):
 # computes): not generated, so no module-wide `allow(dead_code)` hides a dead one (2026-12-08 sweep).
 SKIP = {
     "IF2DECBYTESPERFRAME", "IF2ENCBYTESPERFRAME", "WMFENCBYTESPERFRAME",
-    "NUMCOMPRESSEDBYTES", "OVERFLOW_TBL", "UNPACKED_SIZE", "UNUSED_SIZE", "HP50_A", "HP50_B", "HP6K_FIR_6K_7K", "LOG2_TABLE",
+    "NUMCOMPRESSEDBYTES", "OVERFLOW_TBL", "UNPACKED_SIZE", "UNUSED_SIZE", "HP50_A", "HP50_B", "HP400_A", "HP400_B", "HP6K_FIR_6K_7K", "LOG2_TABLE",
 }
 
 # Tables only the tests read (the RFC 4867 sizes and sort order checked against the C's).

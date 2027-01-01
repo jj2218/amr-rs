@@ -4,7 +4,7 @@
 //! reference sets the global flag, which `Decoder_amr` acts on).
 
 use super::M;
-use crate::basic_op::{l_mac, l_msu, l_mult, l_shl, max_abs, round, sum_abs};
+use crate::basic_op::{l_mac, l_mult, l_shl, max_abs, round, sum_abs};
 
 /// Longest `lg` any caller passes (the tests use up to a full frame).
 const MAX_LG: usize = 160;
@@ -181,16 +181,21 @@ pub(crate) fn syn_blocks_portable(
 #[cold]
 fn syn_exact(a: &[i16], x: &[i16], y: &mut [i16], mem: &[i16]) -> bool {
     let mut ov = false;
+    let mut clip = |v: i64| {
+        let c = v.clamp(i32::MIN as i64, i32::MAX as i64);
+        ov |= c != v;
+        c
+    };
     let mut buf = [0i16; M + MAX_LG];
     buf[..M].copy_from_slice(&mem[..M]);
     for (n, &xn) in x.iter().enumerate() {
-        let mut s = l_mult(xn, a[0], &mut ov);
+        let mut s = clip(2 * xn as i64 * a[0] as i64);
         for j in 1..=M {
-            s = l_msu(s, a[j], buf[M + n - j], &mut ov);
+            let p = clip(2 * a[j] as i64 * buf[M + n - j] as i64);
+            s = clip(s - p);
         }
-        let t = l_shl(s, 3);
-        ov |= t != s << 3; // L_shl saturated (our l_shl doesn't flag)
-        buf[M + n] = round(t, &mut ov);
+        let t = clip(s << 3);
+        buf[M + n] = (clip(t + 0x8000) >> 16) as i16;
     }
     y.copy_from_slice(&buf[M..M + x.len()]);
     ov
@@ -207,13 +212,12 @@ pub(crate) fn residu(a: &[i16], x: &[i16], y: &mut [i16], lg: usize) {
     // truncates: wrong on full-scale input). If no partial sum can reach 2^30 (2^31 after
     // L_mult's doubling), that is exactly clamp((sum + 0x800) >> 12) on the exact sum.
     if sum_abs(a) * max_abs(&x[first..M + lg]) >= 1 << 30 {
-        let ov = &mut false;
         for n in first..lg {
-            let mut s = l_mult(x[M + n], a[0], ov);
+            let mut s = l_mult(x[M + n], a[0]);
             for j in 1..=M {
-                s = l_mac(s, a[j], x[M + n - j], ov);
+                s = l_mac(s, a[j], x[M + n - j]);
             }
-            y[n] = round(l_shl(s, 3), ov);
+            y[n] = round(l_shl(s, 3));
         }
         return;
     }
@@ -273,10 +277,9 @@ pub(crate) fn residu_block_portable(a: &[i16; M + 1], w: &[i16; M + 8]) -> [i32;
 /// `Weight_Ai`: spectral expansion `a_exp[i] = round(L_mult(a[i], fac[i - 1]))`, `a_exp[0] =
 /// a[0]`, saturating as TS 26.073 (opencore truncates: -32768 * -32768 wraps).
 pub(crate) fn weight_ai(a: &[i16], fac: &[i16], a_exp: &mut [i16]) {
-    let ov = &mut false;
     a_exp[0] = a[0];
     for i in 1..=M {
-        a_exp[i] = round(l_mult(a[i], fac[i - 1], ov), ov);
+        a_exp[i] = round(l_mult(a[i], fac[i - 1]));
     }
 }
 
@@ -295,11 +298,10 @@ mod vs_ref {
 
     #[allow(non_snake_case)]
     unsafe fn Weight_Ai(a: *mut i16, fac: *const i16, a_exp: *mut i16) {
-        let _l = ref26073_sys::lock();
         unsafe { ref_weight_ai(a, fac, a_exp) }
     }
 
-    /// The reference's `Syn_filt` (holds the reference lock; returns its overflow flag).
+    /// The reference's `Syn_filt` (returns its overflow flag).
     #[allow(non_snake_case)]
     unsafe fn Syn_filt(
         a: *mut i16,
@@ -309,7 +311,6 @@ mod vs_ref {
         mem: *mut i16,
         upd: i16,
     ) -> bool {
-        let _l = ref26073_sys::lock();
         ref26073_sys::clear_overflow();
         unsafe { ref_syn_filt(a, x, y, lg, mem, upd) };
         ref26073_sys::overflow()
@@ -317,7 +318,6 @@ mod vs_ref {
 
     #[allow(non_snake_case)]
     unsafe fn Residu(a: *mut i16, x: *mut i16, y: *mut i16, lg: i16) {
-        let _l = ref26073_sys::lock();
         unsafe { ref_residu(a, x, y, lg) }
     }
 

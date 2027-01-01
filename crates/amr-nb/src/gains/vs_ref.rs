@@ -2,7 +2,6 @@
 //! only for its table set and two state helpers (see the `extern` block).
 use super::*;
 use crate::testutil::{N, Rng};
-use ref26073_sys::lock;
 
 use ref26073_sys::{
     ref_Dec_gain, ref_d_gain_code, ref_gc_pred, ref_gc_pred_average_limited, ref_gc_pred_reset,
@@ -291,7 +290,6 @@ fn gmed_n_vs_ref() {
 /// Against the reference (opencore's `ener_code` wraps for large codebook energies).
 #[test]
 fn gc_pred_vs_ref() {
-    let _g = lock();
     let mut g = Rng::new(2);
     let mut r = GcPredState::default();
     let mut c = CGcPred::default();
@@ -299,13 +297,13 @@ fn gc_pred_vs_ref() {
     chk_pred(&r, &c, "reset");
     for k in 0..N {
         if k % 3000 == 0 {
-            r.reset();
+            r = Default::default();
             unsafe { ref_gc_pred_reset((&raw mut c).cast()) };
         }
         let mode = CodecMode::ALL[(g.u64() % 8) as usize];
         let mut code = code_vec(&mut g);
-        let mut ro = false;
-        let out = gc_pred(&r, mode, &code, &mut ro);
+        let _ro = false;
+        let out = gc_pred(&r, mode, &code);
         let (mut e, mut f, mut ee, mut fe) = (0, 0, 0, 0);
         unsafe {
             ref_gc_pred(
@@ -324,7 +322,7 @@ fn gc_pred_vs_ref() {
             assert_eq!((out.2, out.3), (ee, fe), "gc_pred en: {ctx}");
         }
 
-        let (ra, rb) = gc_pred_average_limited(&r, &mut ro);
+        let (ra, rb) = gc_pred_average_limited(&r);
         let (mut ca, mut cb) = (0, 0);
         unsafe { ref_gc_pred_average_limited((&raw mut c).cast(), &mut ca, &mut cb) };
         assert_eq!((ra, rb), (ca, cb), "average_limited: {ctx}");
@@ -353,14 +351,13 @@ fn d_gain_pitch_vs_ref() {
 
 #[test]
 fn d_gain_code_vs_ref() {
-    let _g = lock();
     let mut g = Rng::new(3);
     let mut r = GcPredState::default();
     let mut c = CGcPred::default();
     unsafe { ref_gc_pred_reset((&raw mut c).cast()) };
     for k in 0..N {
         if k % 2500 == 0 {
-            r.reset();
+            r = Default::default();
             unsafe { ref_gc_pred_reset((&raw mut c).cast()) };
         }
         // Decoder uses MR795/MR122; cover all speech modes (index is masked with 31 in C).
@@ -372,8 +369,8 @@ fn d_gain_code_vs_ref() {
         // The reference indexes its table with the raw index: in range only.
         let index = range(&mut g, 0, 31);
         let mut code = code_vec(&mut g);
-        let mut ro = false;
-        let rg = d_gain_code(&mut r, mode, index, &code, &mut ro);
+        let _ro = false;
+        let rg = d_gain_code(&mut r, mode, index, &code);
         let mut cg = 0;
         unsafe {
             ref_d_gain_code(
@@ -398,7 +395,6 @@ fn d_gain_code_vs_ref() {
 
 #[test]
 fn dec_gain_vs_ref() {
-    let _g = lock();
     let mut g = Rng::new(4);
     let mut r = GcPredState::default();
     let mut c = CGcPred::default();
@@ -407,7 +403,7 @@ fn dec_gain_vs_ref() {
     let modes = [MR475, MR515, MR59, MR67, MR74, MR102];
     for k in 0..N {
         if k % 2000 == 0 {
-            r.reset();
+            r = Default::default();
             unsafe { ref_gc_pred_reset((&raw mut c).cast()) };
         }
         let mode = modes[(g.u64() % 6) as usize];
@@ -419,8 +415,8 @@ fn dec_gain_vs_ref() {
         let index = range(&mut g, 0, max_index);
         let even = (g.u64() & 1) as i16;
         let mut code = code_vec(&mut g);
-        let mut ro = false;
-        let (rp, rc) = dec_gain(&mut r, mode, index, &code, even, &mut ro);
+        let _ro = false;
+        let (rp, rc) = dec_gain(&mut r, mode, index, &code, even);
         let (mut cp, mut cc) = (0, 0);
         unsafe {
             ref_Dec_gain(
@@ -451,9 +447,9 @@ fn ec_gains_vs_ref() {
     let mut prev_bf = 0i16;
     for k in 0..N {
         if k % 4000 == 0 {
-            rp.reset();
-            rc.reset();
-            rpred.reset();
+            rp = Default::default();
+            rc = Default::default();
+            rpred = Default::default();
             unsafe {
                 c_ec_gain_pitch_reset(&mut cp);
                 c_ec_gain_code_reset(&mut cc);
@@ -468,14 +464,14 @@ fn ec_gains_vs_ref() {
         };
         let state = range(&mut g, 0, 6);
         let ctx = format!("call {k} bfi {bfi} prev_bf {prev_bf} state {state}");
-        let (mut ro, mut co) = (false, 0);
+        let (ro, mut co) = (false, 0);
         let (mut gp, mut gc);
         if bfi != 0 {
-            gp = ec_gain_pitch(&rp, state, &mut ro);
+            gp = ec_gain_pitch(&rp, state);
             let mut c_gp = 0;
             unsafe { c_ec_gain_pitch(&mut cp, state, &mut c_gp, &mut co) };
             assert_eq!(gp, c_gp, "ec_gain_pitch: {ctx}");
-            gc = ec_gain_code(&rc, &mut rpred, state, &mut ro);
+            gc = ec_gain_code(&rc, &mut rpred, state);
             let mut c_gc = 0;
             unsafe { c_ec_gain_code(&mut cc, &mut cpred, state, &mut c_gc, &mut co) };
             assert_eq!(gc, c_gc, "ec_gain_code: {ctx}");
@@ -495,8 +491,8 @@ fn ec_gains_vs_ref() {
             unsafe { ref_gc_pred_update((&raw mut cpred).cast(), q1, q2) };
         }
         let (mut c_gp, mut c_gc) = (gp, gc);
-        ec_gain_pitch_update(&mut rp, bfi, prev_bf, &mut gp, &mut ro);
-        ec_gain_code_update(&mut rc, bfi, prev_bf, &mut gc, &mut ro);
+        ec_gain_pitch_update(&mut rp, bfi, prev_bf, &mut gp);
+        ec_gain_code_update(&mut rc, bfi, prev_bf, &mut gc);
         unsafe {
             c_ec_gain_pitch_update(&mut cp, bfi, prev_bf, &mut c_gp, &mut co);
             c_ec_gain_code_update(&mut cc, bfi, prev_bf, &mut c_gc, &mut co);
@@ -520,7 +516,7 @@ fn ec_gains_vs_ref() {
 
 /// `Cb_gain_average`'s `diff` loop as the C runs it: its operators, coefficient by coefficient.
 /// Counts the classes into `cls`.
-fn lsp_dev_sum_c(aver: &[i16; 10], lsp: &[i16; 10], cls: &mut [u32; 7]) -> (i16, bool) {
+fn lsp_dev_sum_c(aver: &[i16; 10], lsp: &[i16; 10], cls: &mut [u32; 7]) -> i16 {
     let mut o = 0i32;
     let mut diff = 0i16;
     for i in 0..10 {
@@ -553,7 +549,7 @@ fn lsp_dev_sum_c(aver: &[i16; 10], lsp: &[i16; 10], cls: &mut [u32; 7]) -> (i16,
             o |= ao;
         }
     }
-    (diff, o != 0)
+    diff
 }
 
 /// `lsp_dev_sum` (lanes) and `lsp_dev_sum_int` (x87) vs the C's loop (the flag: int vs lanes). Each
@@ -600,18 +596,12 @@ fn lsp_dev_sum_vs_ref() {
             }
         }
         let n7 = cls[4];
-        let (cd, co) = lsp_dev_sum_c(&aver, &lsp, &mut cls);
+        let cd = lsp_dev_sum_c(&aver, &lsp, &mut cls);
         lone_sat += (lone && cls[4] > n7) as u32;
-        let mut ro = false;
-        let rd = lsp_dev_sum(&aver, &lsp, &mut ro);
-        let _ = co; // the reference's flag is global: values only
+        let _ro = false;
+        let rd = lsp_dev_sum(&aver, &lsp);
         assert_eq!(rd, cd, "case {case}: aver {aver:?} lsp {lsp:?}");
-        let mut io = false;
-        assert_eq!(
-            (lsp_dev_sum_int(&aver, &lsp, &mut io), io),
-            (cd, ro),
-            "x87 form, case {case}"
-        );
+        assert_eq!(lsp_dev_sum_int(&aver, &lsp), cd, "x87 form, case {case}");
     }
     assert!(
         cls.iter().all(|&n| n > 1000) && lone_sat > 1000,
@@ -632,7 +622,7 @@ fn cb_gain_average_vs_ref() {
     let mut cov = [0usize; 3];
     for k in 0..N {
         if k % 5000 == 0 {
-            r.reset();
+            r = Default::default();
             unsafe { c_cb_gain_average_reset(&mut c) };
         }
         // Regimes of ~60 frames: fixed mode, stationary/non-stationary spectrum.
@@ -666,10 +656,9 @@ fn cb_gain_average_vs_ref() {
             (flags[0], flags[1], flags[2], flags[3], flags[4]);
         let vh = range(&mut g, 0, 10);
         let mixing = r.hang_count >= 39 && (mode <= MR67 || mode == MR102);
-        let mut ro = false;
+        let ro = false;
         let rr = cb_gain_average(
             &mut r, mode, gain_code, &lsp, &lsp_aver, bfi, prev_bf, pdfi, prev_pdf, inbg, vh,
-            &mut ro,
         );
         let mut co = 0;
         let cr = unsafe {
@@ -732,8 +721,8 @@ fn ex_ctrl_vs_ref() {
         );
         let mut rexc = exc;
         let before = exc;
-        let mut ro = false;
-        let rr = ex_ctrl(&mut rexc, exc_energy, &hist, vh, prev_bfi, careful, &mut ro);
+        let ro = false;
+        let rr = ex_ctrl(&mut rexc, exc_energy, &hist, vh, prev_bfi, careful);
         let mut co = 0;
         let cr = unsafe {
             c_ex_ctrl(
@@ -773,7 +762,7 @@ fn bgn_scd_vs_ref() {
     let mut cov = [0usize; 4];
     for k in 0..N / 4 {
         if k % 5000 == 0 {
-            r.reset();
+            r = Default::default();
             unsafe { c_bgn_scd_reset(&mut c) };
         }
         // Regimes of ~40 frames: silence, noise of various levels, loud speech, clipping.
@@ -794,8 +783,8 @@ fn bgn_scd_vs_ref() {
         } else {
             range(&mut g, 0, ltp_hi)
         };
-        let mut ro = false;
-        let rr = bgn_scd(&mut r, &ltp, &speech, &mut rvh, &mut ro);
+        let ro = false;
+        let rr = bgn_scd(&mut r, &ltp, &speech, &mut rvh);
         let mut co = 0;
         let cr = unsafe {
             c_bgn_scd(

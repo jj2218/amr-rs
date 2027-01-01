@@ -1,6 +1,6 @@
 //! `Post_Process`: output high-pass filter and up-scaling (opencore `dec/src/post_pro.cpp`).
 
-use crate::basic_op::{Flag, l_shl, round};
+use crate::basic_op::{l_shl, round};
 
 const B: [i16; 3] = [7699, -15398, 7699];
 const A: [i16; 3] = [8192, 15836, -7667];
@@ -14,13 +14,6 @@ pub(crate) struct PostProcessState {
     pub(crate) y1_lo: i16,
     pub(crate) x0: i16,
     pub(crate) x1: i16,
-}
-
-impl PostProcessState {
-    /// `Post_Process_reset`.
-    pub(crate) fn reset(&mut self) {
-        *self = Self::default();
-    }
 }
 
 /// The (hi, lo) state pairs y1, y2 after `n` samples of a one-word IIR (`post_process`,
@@ -44,14 +37,9 @@ pub(crate) fn one_word_pairs(
 
 /// `Post_Process`: 2nd-order high-pass IIR (cut-off 60 Hz) with x2 gain, in place on
 /// `signal[..lg]`.
-pub(crate) fn post_process(
-    st: &mut PostProcessState,
-    signal: &mut [i16],
-    lg: usize,
-    ov: &mut Flag,
-) {
-    if !post_process_fast(st, &mut signal[..lg], ov) {
-        post_process_exact(st, signal, lg, ov);
+pub(crate) fn post_process(st: &mut PostProcessState, signal: &mut [i16], lg: usize) {
+    if !post_process_fast(st, &mut signal[..lg]) {
+        post_process_exact(st, signal, lg);
     }
 }
 
@@ -62,8 +50,8 @@ const MAX_LG: usize = 160;
 /// `l_shl(y, 3)` can't saturate, so its state u = l_tmp >> 1 is exactly 4y and the serial
 /// chain is y -> imul -> sar -> add (the C's chain adds the saturation test and the shifts).
 /// The outputs `round(l_shl(8y, 1))` don't feed back: a separate pass of independent lanes.
-/// Returns false, with `st`, `signal` and `ov` untouched, if some y leaves the range.
-fn post_process_fast(st: &mut PostProcessState, sig: &mut [i16], ov: &mut Flag) -> bool {
+/// Returns false, with `st` and `sig` untouched, if some y leaves the range.
+fn post_process_fast(st: &mut PostProcessState, sig: &mut [i16]) -> bool {
     const LIM: i32 = 1 << 28;
     let n = sig.len();
     if n > MAX_LG {
@@ -94,26 +82,9 @@ fn post_process_fast(st: &mut PostProcessState, sig: &mut [i16], ov: &mut Flag) 
     if bad {
         return false;
     }
-    // round(l_shl(8y, 1)): 16y saturates outside [-2^27, 2^27); round's l_add overflows (and
-    // sets ov) for t > MAX_32 - 0x8000, a saturated t or 16y just below 2^31.
-    let mut o = false;
     for (s, &y) in sig.iter_mut().zip(&ys) {
-        let t = if y >= 1 << 27 {
-            i32::MAX
-        } else if y < -(1 << 27) {
-            i32::MIN
-        } else {
-            y << 4
-        };
-        let r = t > i32::MAX - 0x8000;
-        o |= r;
-        *s = if r {
-            i16::MAX
-        } else {
-            ((t + 0x8000) >> 16) as i16
-        };
+        *s = round(l_shl(y, 4));
     }
-    *ov |= o;
     (st.x1, st.x0) = (x1, x0);
     ((st.y1_hi, st.y1_lo), (st.y2_hi, st.y2_lo)) =
         one_word_pairs(n, u1, u2, (st.y1_hi, st.y1_lo), (st.y2_hi, st.y2_lo));
@@ -121,7 +92,7 @@ fn post_process_fast(st: &mut PostProcessState, sig: &mut [i16], ov: &mut Flag) 
 }
 
 /// `post_process`'s exact loop (any y: `l_shl`'s saturation on the chain).
-fn post_process_exact(st: &mut PostProcessState, signal: &mut [i16], lg: usize, ov: &mut Flag) {
+fn post_process_exact(st: &mut PostProcessState, signal: &mut [i16], lg: usize) {
     // The C keeps y1, y2 as (hi, lo) pairs with u = t >> 1 = (hi << 15) + lo, lo in
     // [0, 0x7fff]; hi*a + ((lo*a) >> 15) is exactly (u*a) >> 15 (hi*a is a multiple of 2^15
     // in u*a), and as an i64 product it equals the C's wrapping i32 sum mod 2^32. One
@@ -140,7 +111,7 @@ fn post_process_exact(st: &mut PostProcessState, signal: &mut [i16], lg: usize, 
             .wrapping_add(x2 as i32 * c_b2);
         let y = (((u1 as i64 * c_a1) >> 15) as i32).wrapping_add(((u2 as i64 * c_a2) >> 15) as i32);
         let l_tmp = l_shl(y.wrapping_add(x), 3);
-        *s = round(l_shl(l_tmp, 1), ov);
+        *s = round(l_shl(l_tmp, 1));
         u2 = u1;
         u1 = l_tmp >> 1;
     }
@@ -199,7 +170,7 @@ mod vs_ref {
             };
             let mut cst = CState::of(&st);
             if seq % 2 == 0 {
-                st.reset();
+                st = Default::default();
                 assert_eq!(unsafe { Post_Process_reset(&mut cst) }, 0);
                 assert_eq!(CState::of(&st), cst);
             }
@@ -220,19 +191,18 @@ mod vs_ref {
                     signal(&mut g, &mut sig);
                 }
                 let mut csig = sig;
-                let (mut st_f, mut sig_f, mut ov_f) = (st, sig, false);
-                if post_process_fast(&mut st_f, &mut sig_f[..lg], &mut ov_f) {
+                let (mut st_f, mut sig_f) = (st, sig);
+                if post_process_fast(&mut st_f, &mut sig_f[..lg]) {
                     fast += 1;
                     sat_hi += sig_f[..lg].contains(&i16::MAX) as u32;
                     sat_lo += sig_f[..lg].contains(&i16::MIN) as u32;
                 } else {
                     exact += 1;
                 }
-                let mut ov = g.u64().is_multiple_of(8);
+                let ov = g.u64().is_multiple_of(8);
                 let mut cov = ov as i32;
-                post_process(&mut st, &mut sig, lg, &mut ov);
+                post_process(&mut st, &mut sig, lg);
                 unsafe { Post_Process(&mut cst, csig.as_mut_ptr(), lg as i16, &mut cov) };
-                let _ = (ov, cov); // the reference's flag is global: values and state only
                 assert_eq!((sig, CState::of(&st)), (csig, cst), "seq {seq} call {call}");
             }
         }
@@ -263,11 +233,10 @@ mod vs_ref {
                     let cst = CState::of(&st);
                     for lg in [1usize, 3] {
                         let (mut sig, mut csig) = ([0i16; 3], [0i16; 3]);
-                        let (mut ov, mut cov) = (false, 0);
+                        let mut cov = 0;
                         let (mut s, mut c) = (st, cst);
-                        post_process(&mut s, &mut sig, lg, &mut ov);
+                        post_process(&mut s, &mut sig, lg);
                         unsafe { Post_Process(&mut c, csig.as_mut_ptr(), lg as i16, &mut cov) };
-                        let _ = (ov, cov);
                         assert_eq!((sig, CState::of(&s)), (csig, c), "u1 {u1}");
                         n += 1;
                     }

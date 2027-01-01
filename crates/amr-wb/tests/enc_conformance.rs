@@ -63,11 +63,10 @@ fn bit_sync(label: &str, encode: impl Fn(&EncCase) -> Vec<i16>) -> Vec<String> {
     failing
 }
 
-/// The harness itself: the reference must reproduce every vector (one thread: the reference
-/// keeps a global overflow flag).
+/// The harness itself: the reference must reproduce every vector.
 #[test]
 fn reference_encoder_on_vectors() {
-    let mut failing = run_all_enc("ref26173 encoder (C reference)", encode_ref, 1);
+    let mut failing = run_all_enc("ref26173 encoder (C reference)", encode_ref, threads());
     failing.extend(bit_sync("ref26173 encoder (C reference)", encode_ref));
     assert!(
         failing.is_empty(),
@@ -80,6 +79,10 @@ fn reference_encoder_on_vectors() {
 fn vo_amrwbenc_on_vectors() {
     let _ = run_all_enc("vo-amrwbenc (C baseline)", encode_vo, 1);
     let _ = bit_sync("vo-amrwbenc (C baseline)", encode_vo);
+}
+
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
 }
 
 fn encode_rust(case: &EncCase) -> Vec<i16> {
@@ -98,8 +101,7 @@ fn encode_rust(case: &EncCase) -> Vec<i16> {
 /// The Rust encoder on every TS 26.174 vector, and bit synchronisation.
 #[test]
 fn rust_encoder_on_vectors() {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-    let mut failing = run_all_enc("amr-wb encoder (Rust)", encode_rust, threads);
+    let mut failing = run_all_enc("amr-wb encoder (Rust)", encode_rust, threads());
     failing.extend(bit_sync("amr-wb encoder (Rust)", encode_rust));
     assert!(failing.is_empty(), "{} failing: {failing:?}", failing.len());
 }

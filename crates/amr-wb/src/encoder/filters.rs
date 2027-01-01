@@ -1,5 +1,5 @@
 //! The encoder's small filters (vo-amrwbenc `scale.c`, `preemph.c`, `deemph.c`, `residu.c`,
-//! `syn_filt.c`, `convolve.c`, `updt_tar.c`, `lp_dec2.c`, `hp400.c`), with the reference's
+//! `syn_filt.c`, `convolve.c`, `updt_tar.c`, `lp_dec2.c`), with the reference's
 //! saturation where vo's plain C arithmetic wraps.
 
 use super::ops::*;
@@ -175,44 +175,16 @@ pub(crate) fn lp_decim2(x: &mut [i16], l: usize, mem: &mut [i16; 3]) {
     }
 }
 
-/// `HP400_12k8`: 2nd-order 400 Hz high-pass (output /16), in place; the reference's
-/// saturating chain.
-pub(crate) fn hp400_12k8(signal: &mut [i16], mem: &mut [i16; 6]) {
-    use crate::enc_tables::{HP400_A as A, HP400_B as B};
-    let [mut y2_hi, mut y2_lo, mut y1_hi, mut y1_lo, mut x0, mut x1] = *mem;
-    for s in signal.iter_mut() {
-        let x2 = x1;
-        x1 = x0;
-        x0 = *s;
-        let mut l = 16384i32;
-        l = l_mac(l, y1_lo, A[1]);
-        l = l_mac(l, y2_lo, A[2]);
-        l = l_shr(l, 15);
-        l = l_mac(l, y1_hi, A[1]);
-        l = l_mac(l, y2_hi, A[2]);
-        l = l_mac(l, x0, B[0]);
-        l = l_mac(l, x1, B[1]);
-        l = l_mac(l, x2, B[2]);
-        l = l_shl(l, 1);
-        y2_hi = y1_hi;
-        y2_lo = y1_lo;
-        (y1_hi, y1_lo) = l_extract(l);
-        *s = round(l);
-    }
-    *mem = [y2_hi, y2_lo, y1_hi, y1_lo, x0, x1];
-}
-
 #[cfg(all(test, oracle))]
 #[allow(unsafe_code)]
 pub(crate) mod vs_ref {
     use super::*;
     use crate::excitation::{preemph_amrwb_dec, scale_signal};
     use crate::testutil::Rng;
-    use ref26173_sys::with_ref;
 
     use ref26173_sys::{
-        refwb_Convolve, refwb_Deemph2, refwb_HP400_12k8, refwb_LP_Decim2, refwb_Preemph,
-        refwb_Preemph2, refwb_Residu, refwb_Scale_sig, refwb_Syn_filt, refwb_Updt_tar,
+        refwb_Convolve, refwb_Deemph2, refwb_LP_Decim2, refwb_Preemph, refwb_Preemph2,
+        refwb_Residu, refwb_Scale_sig, refwb_Syn_filt, refwb_Updt_tar,
     };
 
     /// A signal class: random, loud random, full-scale square, quiet.
@@ -251,103 +223,96 @@ pub(crate) mod vs_ref {
         for seq in 0..400u64 {
             let (mut m2, mut c2, mut m3, mut c3) = (0i16, 0i16, 0, 0);
             let (mut md, mut cd) = ([0i16; 3], [0i16; 3]);
-            let (mut mh, mut ch) = ([0i16; 6], [0i16; 6]);
             for call in 0..20 {
                 let x = signal(&mut r, seq + call, 256);
                 let mu = r.i16();
                 let exp = (r.u64() % 25) as i16 - 12;
                 let lg = [64usize, 80, 32, 256][(r.u64() % 4) as usize];
-                with_ref(|| {
-                    // SAFETY: every buffer holds lg (<= 256) samples, memories their sizes.
-                    unsafe {
-                        let (mut a, mut b) = (x.clone(), x.clone());
-                        scale_signal(&mut a[..lg], exp);
-                        refwb_Scale_sig(b.as_mut_ptr(), lg as i16, exp);
-                        assert_eq!(a, b, "Scale_sig {seq} {call}");
-                        let (mut a, mut b) = (x.clone(), x.clone());
-                        // `Preemph` with no memory, as the encoder runs it
-                        preemph_amrwb_dec(&mut a[..lg], mu);
-                        refwb_Preemph(b.as_mut_ptr(), mu, lg as i16, &mut 0);
-                        assert_eq!(a, b, "Preemph");
-                        let (mut a, mut b) = (x.clone(), x.clone());
-                        preemph2(&mut a[..lg], mu, &mut m2);
-                        refwb_Preemph2(b.as_mut_ptr(), mu, lg as i16, &mut c2);
-                        assert_eq!((a, m2), (b, c2), "Preemph2");
-                        let (mut a, mut b) = (x.clone(), x.clone());
-                        deemph2(&mut a[..lg], mu, &mut m3);
-                        refwb_Deemph2(b.as_mut_ptr(), mu, lg as i16, &mut c3);
-                        assert_eq!((a, m3), (b, c3), "Deemph2");
-                        let (mut a, mut b) = (x.clone(), x.clone());
-                        let l = lg & !1;
-                        lp_decim2(&mut a, l, &mut md);
-                        refwb_LP_Decim2(b.as_mut_ptr(), l as i16, cd.as_mut_ptr());
-                        assert_eq!((a, md), (b, cd), "LP_Decim2");
-                        let (mut a, mut b) = (x.clone(), x.clone());
-                        hp400_12k8(&mut a[..lg], &mut mh);
-                        refwb_HP400_12k8(b.as_mut_ptr(), lg as i16, ch.as_mut_ptr());
-                        assert_eq!((a, mh), (b, ch), "HP400");
-                        // Residu: 16 history samples, then lg
-                        let mut q = lpc(&mut r, M);
-                        let mut y = [0i16; 256];
-                        let mut yc = [0i16; 256];
-                        let n = lg.min(240);
-                        let mut xc = x.clone();
-                        residu(&q, &x, 16, &mut y, n);
-                        refwb_Residu(
+                // SAFETY: every buffer holds lg (<= 256) samples, memories their sizes.
+                unsafe {
+                    let (mut a, mut b) = (x.clone(), x.clone());
+                    scale_signal(&mut a[..lg], exp);
+                    refwb_Scale_sig(b.as_mut_ptr(), lg as i16, exp);
+                    assert_eq!(a, b, "Scale_sig {seq} {call}");
+                    let (mut a, mut b) = (x.clone(), x.clone());
+                    // `Preemph` with no memory, as the encoder runs it
+                    preemph_amrwb_dec(&mut a[..lg], mu);
+                    refwb_Preemph(b.as_mut_ptr(), mu, lg as i16, &mut 0);
+                    assert_eq!(a, b, "Preemph");
+                    let (mut a, mut b) = (x.clone(), x.clone());
+                    preemph2(&mut a[..lg], mu, &mut m2);
+                    refwb_Preemph2(b.as_mut_ptr(), mu, lg as i16, &mut c2);
+                    assert_eq!((a, m2), (b, c2), "Preemph2");
+                    let (mut a, mut b) = (x.clone(), x.clone());
+                    deemph2(&mut a[..lg], mu, &mut m3);
+                    refwb_Deemph2(b.as_mut_ptr(), mu, lg as i16, &mut c3);
+                    assert_eq!((a, m3), (b, c3), "Deemph2");
+                    let (mut a, mut b) = (x.clone(), x.clone());
+                    let l = lg & !1;
+                    lp_decim2(&mut a, l, &mut md);
+                    refwb_LP_Decim2(b.as_mut_ptr(), l as i16, cd.as_mut_ptr());
+                    assert_eq!((a, md), (b, cd), "LP_Decim2");
+                    // Residu: 16 history samples, then lg
+                    let mut q = lpc(&mut r, M);
+                    let mut y = [0i16; 256];
+                    let mut yc = [0i16; 256];
+                    let n = lg.min(240);
+                    let mut xc = x.clone();
+                    residu(&q, &x, 16, &mut y, n);
+                    refwb_Residu(
+                        q.as_mut_ptr(),
+                        16,
+                        xc.as_mut_ptr().add(16),
+                        yc.as_mut_ptr(),
+                        n as i16,
+                    );
+                    assert_eq!(y, yc, "Residu");
+                    // Syn_filt, orders 16 and 20, both updates, in place and not
+                    let m = if r.u64().is_multiple_of(2) { M } else { M16K };
+                    let n = lg.min(80);
+                    let mut q = lpc(&mut r, m);
+                    let mut mem: Vec<i16> = signal(&mut r, seq, m);
+                    let mut memc = mem.clone();
+                    let upd = r.u64().is_multiple_of(2);
+                    let (mut y, mut yc) = ([0i16; 80], [0i16; 80]);
+                    if r.u64().is_multiple_of(2) {
+                        y[..n].copy_from_slice(&x[..n]);
+                        yc[..n].copy_from_slice(&x[..n]);
+                        syn_filt(&q, None, &mut y[..n], &mut mem, upd);
+                        let p = yc.as_mut_ptr();
+                        refwb_Syn_filt(
                             q.as_mut_ptr(),
-                            16,
-                            xc.as_mut_ptr().add(16),
+                            m as i16,
+                            p,
+                            p,
+                            n as i16,
+                            memc.as_mut_ptr(),
+                            upd as i16,
+                        );
+                    } else {
+                        syn_filt(&q, Some(&x[..n]), &mut y[..n], &mut mem, upd);
+                        refwb_Syn_filt(
+                            q.as_mut_ptr(),
+                            m as i16,
+                            xc.as_mut_ptr(),
                             yc.as_mut_ptr(),
                             n as i16,
+                            memc.as_mut_ptr(),
+                            upd as i16,
                         );
-                        assert_eq!(y, yc, "Residu");
-                        // Syn_filt, orders 16 and 20, both updates, in place and not
-                        let m = if r.u64().is_multiple_of(2) { M } else { M16K };
-                        let n = lg.min(80);
-                        let mut q = lpc(&mut r, m);
-                        let mut mem: Vec<i16> = signal(&mut r, seq, m);
-                        let mut memc = mem.clone();
-                        let upd = r.u64().is_multiple_of(2);
-                        let (mut y, mut yc) = ([0i16; 80], [0i16; 80]);
-                        if r.u64().is_multiple_of(2) {
-                            y[..n].copy_from_slice(&x[..n]);
-                            yc[..n].copy_from_slice(&x[..n]);
-                            syn_filt(&q, None, &mut y[..n], &mut mem, upd);
-                            let p = yc.as_mut_ptr();
-                            refwb_Syn_filt(
-                                q.as_mut_ptr(),
-                                m as i16,
-                                p,
-                                p,
-                                n as i16,
-                                memc.as_mut_ptr(),
-                                upd as i16,
-                            );
-                        } else {
-                            syn_filt(&q, Some(&x[..n]), &mut y[..n], &mut mem, upd);
-                            refwb_Syn_filt(
-                                q.as_mut_ptr(),
-                                m as i16,
-                                xc.as_mut_ptr(),
-                                yc.as_mut_ptr(),
-                                n as i16,
-                                memc.as_mut_ptr(),
-                                upd as i16,
-                            );
-                        }
-                        assert_eq!((y, mem), (yc, memc), "Syn_filt");
-                        // Convolve, Updt_tar on 64
-                        let mut h = signal(&mut r, seq + 1, 64);
-                        let (mut y, mut yc) = ([0i16; 64], [0i16; 64]);
-                        convolve(&x[..64], &h, &mut y, 64);
-                        refwb_Convolve(xc.as_mut_ptr(), h.as_mut_ptr(), yc.as_mut_ptr(), 64);
-                        assert_eq!(y, yc, "Convolve");
-                        let g = r.i16();
-                        updt_tar(&x[..64], &mut y, &h, g, 64);
-                        refwb_Updt_tar(xc.as_mut_ptr(), yc.as_mut_ptr(), h.as_mut_ptr(), g, 64);
-                        assert_eq!(y, yc, "Updt_tar");
                     }
-                });
+                    assert_eq!((y, mem), (yc, memc), "Syn_filt");
+                    // Convolve, Updt_tar on 64
+                    let mut h = signal(&mut r, seq + 1, 64);
+                    let (mut y, mut yc) = ([0i16; 64], [0i16; 64]);
+                    convolve(&x[..64], &h, &mut y, 64);
+                    refwb_Convolve(xc.as_mut_ptr(), h.as_mut_ptr(), yc.as_mut_ptr(), 64);
+                    assert_eq!(y, yc, "Convolve");
+                    let g = r.i16();
+                    updt_tar(&x[..64], &mut y, &h, g, 64);
+                    refwb_Updt_tar(xc.as_mut_ptr(), yc.as_mut_ptr(), h.as_mut_ptr(), g, 64);
+                    assert_eq!(y, yc, "Updt_tar");
+                }
             }
         }
     }

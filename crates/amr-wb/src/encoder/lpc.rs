@@ -602,7 +602,6 @@ mod vs_ref {
     use super::*;
     use crate::encoder::filters::vs_ref::signal;
     use crate::testutil::Rng;
-    use ref26173_sys::with_ref;
 
     use ref26173_sys::{
         refwb_Autocorr, refwb_Az_isp, refwb_Isp_isf, refwb_Lag_window, refwb_Levinson,
@@ -625,31 +624,29 @@ mod vs_ref {
             let (mut i7, mut i7c, mut i5, mut i5c) = ([0i16; 7], [0i16; 7], [0i16; 5], [0i16; 5]);
             let mut isfc = isf;
             qpisf_2s_46b(&isf, &mut q, &mut p46, &mut i7, nb);
-            with_ref(|| {
-                // SAFETY: buffers of the sizes the reference reads and writes.
-                unsafe {
-                    refwb_Qpisf_2s_46b(
-                        isfc.as_mut_ptr(),
-                        qc.as_mut_ptr(),
-                        p46c.as_mut_ptr(),
-                        i7c.as_mut_ptr(),
-                        nb as i16,
-                    );
-                    assert_eq!((q, p46, i7), (qc, p46c, i7c), "Qpisf_2s_46b {n}");
-                    qpisf_2s_36b(&isf, &mut q, &mut p36, &mut i5, nb);
-                    refwb_Qpisf_2s_36b(
-                        isfc.as_mut_ptr(),
-                        qc.as_mut_ptr(),
-                        p36c.as_mut_ptr(),
-                        i5c.as_mut_ptr(),
-                        nb as i16,
-                    );
-                    assert_eq!((q, p36, i5), (qc, p36c, i5c), "Qpisf_2s_36b {n}");
-                    qisf_ns(&isf, &mut q, &mut i5);
-                    refwb_Qisf_ns(isfc.as_mut_ptr(), qc.as_mut_ptr(), i5c.as_mut_ptr());
-                    assert_eq!((q, i5), (qc, i5c), "Qisf_ns {n}");
-                }
-            });
+            // SAFETY: buffers of the sizes the reference reads and writes.
+            unsafe {
+                refwb_Qpisf_2s_46b(
+                    isfc.as_mut_ptr(),
+                    qc.as_mut_ptr(),
+                    p46c.as_mut_ptr(),
+                    i7c.as_mut_ptr(),
+                    nb as i16,
+                );
+                assert_eq!((q, p46, i7), (qc, p46c, i7c), "Qpisf_2s_46b {n}");
+                qpisf_2s_36b(&isf, &mut q, &mut p36, &mut i5, nb);
+                refwb_Qpisf_2s_36b(
+                    isfc.as_mut_ptr(),
+                    qc.as_mut_ptr(),
+                    p36c.as_mut_ptr(),
+                    i5c.as_mut_ptr(),
+                    nb as i16,
+                );
+                assert_eq!((q, p36, i5), (qc, p36c, i5c), "Qpisf_2s_36b {n}");
+                qisf_ns(&isf, &mut q, &mut i5);
+                refwb_Qisf_ns(isfc.as_mut_ptr(), qc.as_mut_ptr(), i5c.as_mut_ptr());
+                assert_eq!((q, i5), (qc, i5c), "Qisf_ns {n}");
+            }
         }
     }
 
@@ -699,52 +696,45 @@ mod vs_ref {
                 let (mut q, mut qc) = ([0i16; M], [0i16; M]);
                 let (mut i7, mut i7c) = ([0i16; 7], [0i16; 7]);
                 let (mut i5, mut i5c) = ([0i16; 5], [0i16; 5]);
-                with_ref(|| {
-                    // SAFETY: buffers of the sizes the reference reads and writes.
-                    unsafe {
-                        refwb_Autocorr(
-                            x.as_mut_ptr(),
-                            M as i16,
-                            rhc.as_mut_ptr(),
-                            rlc.as_mut_ptr(),
-                        );
-                        refwb_Lag_window(rhc.as_mut_ptr(), rlc.as_mut_ptr());
-                        assert_eq!((rh, rl), (rhc, rlc), "Autocorr+Lag_window {seq} {call}");
-                        refwb_Levinson(
-                            rhc.as_mut_ptr(),
-                            rlc.as_mut_ptr(),
-                            ac.as_mut_ptr(),
-                            rcc.as_mut_ptr(),
-                            memc.as_mut_ptr(),
-                        );
-                        assert_eq!((a, rc, mem), (ac, rcc, memc), "Levinson {seq} {call}");
-                        refwb_Az_isp(ac.as_mut_ptr(), ispc.as_mut_ptr(), old_isp.as_mut_ptr());
-                        assert_eq!(isp, ispc, "Az_isp {seq} {call}");
-                        refwb_Isp_isf(ispc.as_mut_ptr(), isfc.as_mut_ptr(), M as i16);
-                        assert_eq!(isf, isfc, "Isp_isf {seq} {call}");
-                        qpisf_2s_46b(&isf, &mut q, &mut p46, &mut i7, nb);
-                        refwb_Qpisf_2s_46b(
-                            isfc.as_mut_ptr(),
-                            qc.as_mut_ptr(),
-                            p46c.as_mut_ptr(),
-                            i7c.as_mut_ptr(),
-                            nb as i16,
-                        );
-                        assert_eq!((q, p46, i7), (qc, p46c, i7c), "Qpisf_2s_46b {seq} {call}");
-                        qpisf_2s_36b(&isf, &mut q, &mut p36, &mut i5, nb);
-                        refwb_Qpisf_2s_36b(
-                            isfc.as_mut_ptr(),
-                            qc.as_mut_ptr(),
-                            p36c.as_mut_ptr(),
-                            i5c.as_mut_ptr(),
-                            nb as i16,
-                        );
-                        assert_eq!((q, p36, i5), (qc, p36c, i5c), "Qpisf_2s_36b {seq} {call}");
-                        qisf_ns(&isf, &mut q, &mut i5);
-                        refwb_Qisf_ns(isfc.as_mut_ptr(), qc.as_mut_ptr(), i5c.as_mut_ptr());
-                        assert_eq!((q, i5), (qc, i5c), "Qisf_ns {seq} {call}");
-                    }
-                });
+                // SAFETY: buffers of the sizes the reference reads and writes.
+                unsafe {
+                    refwb_Autocorr(x.as_mut_ptr(), M as i16, rhc.as_mut_ptr(), rlc.as_mut_ptr());
+                    refwb_Lag_window(rhc.as_mut_ptr(), rlc.as_mut_ptr());
+                    assert_eq!((rh, rl), (rhc, rlc), "Autocorr+Lag_window {seq} {call}");
+                    refwb_Levinson(
+                        rhc.as_mut_ptr(),
+                        rlc.as_mut_ptr(),
+                        ac.as_mut_ptr(),
+                        rcc.as_mut_ptr(),
+                        memc.as_mut_ptr(),
+                    );
+                    assert_eq!((a, rc, mem), (ac, rcc, memc), "Levinson {seq} {call}");
+                    refwb_Az_isp(ac.as_mut_ptr(), ispc.as_mut_ptr(), old_isp.as_mut_ptr());
+                    assert_eq!(isp, ispc, "Az_isp {seq} {call}");
+                    refwb_Isp_isf(ispc.as_mut_ptr(), isfc.as_mut_ptr(), M as i16);
+                    assert_eq!(isf, isfc, "Isp_isf {seq} {call}");
+                    qpisf_2s_46b(&isf, &mut q, &mut p46, &mut i7, nb);
+                    refwb_Qpisf_2s_46b(
+                        isfc.as_mut_ptr(),
+                        qc.as_mut_ptr(),
+                        p46c.as_mut_ptr(),
+                        i7c.as_mut_ptr(),
+                        nb as i16,
+                    );
+                    assert_eq!((q, p46, i7), (qc, p46c, i7c), "Qpisf_2s_46b {seq} {call}");
+                    qpisf_2s_36b(&isf, &mut q, &mut p36, &mut i5, nb);
+                    refwb_Qpisf_2s_36b(
+                        isfc.as_mut_ptr(),
+                        qc.as_mut_ptr(),
+                        p36c.as_mut_ptr(),
+                        i5c.as_mut_ptr(),
+                        nb as i16,
+                    );
+                    assert_eq!((q, p36, i5), (qc, p36c, i5c), "Qpisf_2s_36b {seq} {call}");
+                    qisf_ns(&isf, &mut q, &mut i5);
+                    refwb_Qisf_ns(isfc.as_mut_ptr(), qc.as_mut_ptr(), i5c.as_mut_ptr());
+                    assert_eq!((q, i5), (qc, i5c), "Qisf_ns {seq} {call}");
+                }
                 old_isp = isp;
             }
         }
@@ -757,7 +747,6 @@ mod vs_ref_direct {
     use super::*;
     use crate::encoder::filters::vs_ref::lpc;
     use crate::testutil::Rng;
-    use ref26173_sys::with_ref;
 
     use ref26173_sys::{refwb_Az_isp, refwb_Levinson};
 
@@ -790,7 +779,7 @@ mod vs_ref_direct {
             let (mut rc, mut rcc) = ([0i16; M], [0i16; M]);
             levinson(&rh, &rl, &mut a, &mut rc, &mut mem);
             // SAFETY: buffers of the sizes the reference reads and writes.
-            with_ref(|| unsafe {
+            unsafe {
                 refwb_Levinson(
                     rh.as_mut_ptr(),
                     rl.as_mut_ptr(),
@@ -798,7 +787,7 @@ mod vs_ref_direct {
                     rcc.as_mut_ptr(),
                     memc.as_mut_ptr(),
                 );
-            });
+            };
             assert_eq!((a, rc, mem), (ac, rcc, memc), "{n}: {tones:?} + {noise}");
             clamped += usize::from(a.contains(&i16::MAX) || a.contains(&i16::MIN));
         }
@@ -844,19 +833,17 @@ mod vs_ref_direct {
             let mut old: [i16; M] = std::array::from_fn(|_| r.i16());
             let (mut isp, mut ispc) = ([0i16; M], [0i16; M]);
             az_isp(&q, &mut isp, &old);
-            with_ref(|| {
-                // SAFETY: buffers of the sizes the reference reads and writes.
-                unsafe {
-                    refwb_Levinson(
-                        rh.as_mut_ptr(),
-                        rl.as_mut_ptr(),
-                        ac.as_mut_ptr(),
-                        rcc.as_mut_ptr(),
-                        memc.as_mut_ptr(),
-                    );
-                    refwb_Az_isp(q.as_mut_ptr(), ispc.as_mut_ptr(), old.as_mut_ptr());
-                }
-            });
+            // SAFETY: buffers of the sizes the reference reads and writes.
+            unsafe {
+                refwb_Levinson(
+                    rh.as_mut_ptr(),
+                    rl.as_mut_ptr(),
+                    ac.as_mut_ptr(),
+                    rcc.as_mut_ptr(),
+                    memc.as_mut_ptr(),
+                );
+                refwb_Az_isp(q.as_mut_ptr(), ispc.as_mut_ptr(), old.as_mut_ptr());
+            }
             assert_eq!((a, rc, mem), (ac, rcc, memc), "Levinson");
             assert_eq!(isp, ispc, "Az_isp");
         }

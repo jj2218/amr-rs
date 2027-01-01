@@ -377,7 +377,6 @@ mod vs_ref {
     use crate::cnst::{NBBITS_12K, NBBITS_24K, PIT_FR1_8B, PIT_FR1_9B, PIT_FR2, PIT_MAX};
     use crate::encoder::filters::vs_ref::signal;
     use crate::testutil::Rng;
-    use ref26173_sys::with_ref;
 
     use ref26173_sys::{
         refwb_G_pitch, refwb_Gp_clip, refwb_Gp_clip_test_gain_pit, refwb_Gp_clip_test_isf,
@@ -416,28 +415,26 @@ mod vs_ref {
             convolve(&exc[at..], &h, &mut y, L_SUBFR);
             let mut g = [0i16; 4];
             let gain = g_pitch(&xn, &y, &mut g);
-            with_ref(|| {
-                // SAFETY: exc holds PIT_MAX + 5 past samples (t_max + 1 back) and a subframe.
-                unsafe {
-                    let mut fc = 0;
-                    let tc = refwb_Pitch_fr4(
-                        exc.as_mut_ptr().add(at),
-                        xn.as_mut_ptr(),
-                        h.as_mut_ptr(),
-                        t0_min,
-                        t0_max,
-                        &mut fc,
-                        i_subfr as i16,
-                        fr2,
-                        fr1,
-                        L_SUBFR as i16,
-                    );
-                    assert_eq!((t, frac), (tc, fc), "Pitch_fr4 {n}");
-                    let mut gc = [0i16; 4];
-                    let gainc = refwb_G_pitch(xn.as_mut_ptr(), y.as_mut_ptr(), gc.as_mut_ptr(), 64);
-                    assert_eq!((gain, g), (gainc, gc), "G_pitch {n}");
-                }
-            });
+            // SAFETY: exc holds PIT_MAX + 5 past samples (t_max + 1 back) and a subframe.
+            unsafe {
+                let mut fc = 0;
+                let tc = refwb_Pitch_fr4(
+                    exc.as_mut_ptr().add(at),
+                    xn.as_mut_ptr(),
+                    h.as_mut_ptr(),
+                    t0_min,
+                    t0_max,
+                    &mut fc,
+                    i_subfr as i16,
+                    fr2,
+                    fr1,
+                    L_SUBFR as i16,
+                );
+                assert_eq!((t, frac), (tc, fc), "Pitch_fr4 {n}");
+                let mut gc = [0i16; 4];
+                let gainc = refwb_G_pitch(xn.as_mut_ptr(), y.as_mut_ptr(), gc.as_mut_ptr(), 64);
+                assert_eq!((gain, g), (gainc, gc), "G_pitch {n}");
+            }
         }
     }
 
@@ -461,18 +458,16 @@ mod vs_ref {
             gp_clip_test_isf(ser, &isf, &mut m);
             let clip = gp_clip(ser, &m);
             gp_clip_test_gain_pit(ser, g, &mut m);
-            with_ref(|| {
-                // SAFETY: 16 ISFs and the 2-word memory.
-                unsafe {
-                    refwb_Gp_clip_test_isf(ser, isf.as_mut_ptr(), mc.as_mut_ptr());
-                    assert_eq!(
-                        clip,
-                        refwb_Gp_clip(ser, mc.as_mut_ptr()) != 0,
-                        "Gp_clip {n}"
-                    );
-                    refwb_Gp_clip_test_gain_pit(ser, g, mc.as_mut_ptr());
-                }
-            });
+            // SAFETY: 16 ISFs and the 2-word memory.
+            unsafe {
+                refwb_Gp_clip_test_isf(ser, isf.as_mut_ptr(), mc.as_mut_ptr());
+                assert_eq!(
+                    clip,
+                    refwb_Gp_clip(ser, mc.as_mut_ptr()) != 0,
+                    "Gp_clip {n}"
+                );
+                refwb_Gp_clip_test_gain_pit(ser, g, mc.as_mut_ptr());
+            }
             assert_eq!(m, mc, "gp_clip memory {n}");
         }
     }

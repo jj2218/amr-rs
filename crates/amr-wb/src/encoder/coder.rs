@@ -15,16 +15,18 @@ use super::pitch_ol::*;
 use super::preprocess::{NB_COEF_DOWN, decim_12k8};
 use super::q_gain::{Q_GAIN2_INIT, q_gain2};
 use super::vad::VadState;
-use crate::basic_op::dot_product12;
 use crate::cnst::*;
 use crate::enc_tables::{HP_GAIN, INTERPOL_FRAC, ISF_INIT, ISP_INIT};
 use crate::excitation::{
-    mix_exc, noise_gen_amrwb as random, pit_shrp, pred_lt4, preemph_amrwb_dec, scale_signal,
-    smooth_code_gain, tilt_code, voice_factor,
+    mix_exc, pit_shrp, pred_lt4, preemph_amrwb_dec, scale_signal, smooth_code_gain, tilt_code,
+    voice_factor,
 };
-use crate::lpc::{interpolate_isp as int_isp, isf_isp, isp_az, weight_amrwb_lpc as weight_a};
+use crate::lpc::{
+    interpolate_isp as int_isp, isf_isp, isf_stability, isp_az, weight_amrwb_lpc as weight_a,
+};
 use crate::synthesis::{
-    band_pass_6k_7k as filt_6k_7k, deemphasis_32, highpass_50hz_at_12k8, syn_filt_32, wb_syn_filt,
+    SynthState, band_pass_6k_7k as filt_6k_7k, energy_ratio, hf_gain, hf_noise,
+    highpass_50hz_at_12k8, lf_synthesis, wb_syn_filt,
 };
 
 const L_NEXT: usize = 64;
@@ -114,20 +116,13 @@ pub(crate) struct CoderState {
     old_ol_lag: [i16; 5],
     hp_wsp_mem: [i16; 9],
     old_hp_wsp: [i16; L_FRAME12K8 / OPL_DECIM + OLD_WSP],
-    vad: VadState,
+    pub(super) vad: VadState,
     dtx: DtxEncState,
     first_frame: bool,
     isfold: [i16; M],
     l_gc_thres: i32,
-    mem_syn_hi: [i16; M],
-    mem_syn_lo: [i16; M],
-    mem_deemph: i16,
-    mem_sig_out: [i16; 6],
-    mem_hp400: [i16; 6],
-    mem_syn_hf: [i16; M],
-    mem_hf: [i16; 2 * L_FILT16K],
+    syn: SynthState,
     mem_hf2: [i16; 2 * L_FILT16K],
-    seed2: i16,
     vad_hist: i16,
     gain_alpha: i16,
 }
@@ -164,27 +159,19 @@ impl CoderState {
             hp_wsp_mem: [0; 9],
             old_hp_wsp: [0; L_FRAME12K8 / OPL_DECIM + OLD_WSP],
             vad: VadState::new(),
-            dtx: DtxEncState::new(&ISF_INIT),
+            dtx: DtxEncState::new(),
             first_frame: true,
             isfold: ISF_INIT,
             l_gc_thres: 0,
-            mem_syn_hi: [0; M],
-            mem_syn_lo: [0; M],
-            mem_deemph: 0,
-            mem_sig_out: [0; 6],
-            mem_hp400: [0; 6],
-            mem_syn_hf: [0; M],
-            mem_hf: [0; 2 * L_FILT16K],
+            syn: SynthState::new(),
             mem_hf2: [0; 2 * L_FILT16K],
-            seed2: RANDOM_INITSEED,
             vad_hist: 0,
             gain_alpha: 32767,
         }
     }
 
-    /// `Reset_encoder`: the excitation, synthesis and quantiser memories; with `reset_all`
-    /// everything (as a fresh encoder, the VAD's `stat_count` kept).
-    pub(crate) fn reset(&mut self, reset_all: bool) {
+    /// `Reset_encoder(st, 0)`: the excitation, synthesis and quantiser memories.
+    fn reset_excitation(&mut self) {
         self.old_exc = [0; OLD_EXC];
         self.mem_syn = [0; M];
         self.past_isfq = [0; M];
@@ -193,12 +180,13 @@ impl CoderState {
         self.first_frame = true;
         self.gp_clip = GP_CLIP_INIT;
         self.l_gc_thres = 0;
-        if reset_all {
-            // everything as `new` spells it, but the VAD: `wb_vad_reset` keeps `stat_count`
-            let mut vad = core::mem::replace(&mut self.vad, VadState::new());
-            vad.reset();
-            *self = Self { vad, ..Self::new() };
-        }
+    }
+
+    /// `Reset_encoder(st, 1)`, on a homing frame: `new`, but the VAD keeps its `stat_count`.
+    pub(crate) fn reset_homing(&mut self) {
+        let mut vad = self.vad.clone();
+        vad.reset();
+        *self = Self { vad, ..Self::new() };
     }
 
     /// The open-loop lag of half (or, at 6.60, all) the frame of `wsp` from `at`, and the
@@ -228,15 +216,15 @@ impl CoderState {
     }
 
     /// `coder`: one 20 ms frame at `mode` (0..=8); with `allow_dtx` the DTX handler may turn
-    /// it into `MRDTX` (a SID frame). Writes the serial bits (±127) to `prms`; returns the mode
-    /// used and the number of bits.
+    /// it into a SID frame. Writes the serial bits to `prms` (zeros on entry); returns whether it
+    /// is a SID frame.
     pub(crate) fn coder(
         &mut self,
         mode: i16,
         speech16k: &[i16; L_FRAME],
         prms: &mut [i16; MAX_SERIAL_SIZE],
         allow_dtx: bool,
-    ) -> (i16, usize) {
+    ) -> bool {
         let mut mode = mode;
         let mut ser_size = NB_OF_BITS[mode as usize];
         let codec_mode = mode;
@@ -422,12 +410,12 @@ impl CoderState {
                 );
             }
             self.isfold = isf;
-            self.reset(false);
+            self.reset_excitation();
             self.old_speech.copy_from_slice(&old_speech[L_FRAME12K8..]);
             self.old_wsp.copy_from_slice(
                 &old_wsp[L_FRAME12K8 / OPL_DECIM..L_FRAME12K8 / OPL_DECIM + OLD_WSP],
             );
-            return (mode, prms.len());
+            return true;
         }
 
         // ISF quantisation
@@ -435,24 +423,18 @@ impl CoderState {
         if ser_size <= NBBITS_7K {
             let mut indice = [0i16; 5];
             qpisf_2s_36b(&isf_in, &mut isf, &mut self.past_isfq, &mut indice, 4);
-            for (k, n) in [8, 8, 7, 7, 6].into_iter().enumerate() {
+            for (k, n) in ISF_BITS_36.into_iter().enumerate() {
                 prms.parm(indice[k], n);
             }
         } else {
             let mut indice = [0i16; 7];
             qpisf_2s_46b(&isf_in, &mut isf, &mut self.past_isfq, &mut indice, 4);
-            for (k, n) in [8, 8, 6, 7, 7, 5, 5].into_iter().enumerate() {
+            for (k, n) in ISF_BITS_46.into_iter().enumerate() {
                 prms.parm(indice[k], n);
             }
         }
         // stability of the ISFs (for the noise enhancer)
-        let mut l = 0i32;
-        for i in 0..M - 1 {
-            let t = sub(isf[i], self.isfold[i]);
-            l = l_mac(l, t, t);
-        }
-        let tmp = mult(extract_h(l_shl(l, 8)), 26214);
-        let stab_fac = shl(sub(20480, tmp), 1).max(0);
+        let stab_fac = isf_stability(&isf, &self.isfold);
         self.isfold = isf;
         let mut ispnew_q = [0i16; M];
         isf_isp(&isf, &mut ispnew_q);
@@ -486,13 +468,8 @@ impl CoderState {
 
         crate::stages::mark(crate::stages::E_ISFQ);
         let range = |t: i16| {
-            let t0_min = sub(t, 8).max(PIT_MIN);
-            let t0_max = add(t0_min, 15);
-            if t0_max > PIT_MAX as i16 {
-                (PIT_MAX as i16 - 15, PIT_MAX as i16)
-            } else {
-                (t0_min, t0_max)
-            }
+            let t0_min = lag_range_start(t);
+            (t0_min, t0_min + 15)
         };
         let (mut t0_min, mut t0_max) = range(t_op);
         for k in 0..NB_SUBFR {
@@ -707,15 +684,7 @@ impl CoderState {
                 acelp_2t64_fx(&mut dn, &cn, &h2, &mut code, &mut y2, &mut indice[0]);
                 prms.parm(indice[0], 12);
             } else {
-                let (nbbits, widths): (i16, &[usize]) = match ser_size {
-                    s if s <= NBBITS_9K => (20, &[5, 5, 5, 5]),
-                    s if s <= NBBITS_12K => (36, &[9, 9, 9, 9]),
-                    s if s <= NBBITS_14K => (44, &[13, 13, 9, 9]),
-                    s if s <= NBBITS_16K => (52, &[13, 13, 13, 13]),
-                    s if s <= NBBITS_18K => (64, &[2, 2, 2, 2, 14, 14, 14, 14]),
-                    s if s <= NBBITS_20K => (72, &[10, 10, 2, 2, 10, 10, 14, 14]),
-                    _ => (88, &[11; 8]),
-                };
+                let (nbbits, widths) = codebook_4t(ser_size);
                 acelp_4t64_fx(
                     &mut dn,
                     &cn,
@@ -803,98 +772,26 @@ impl CoderState {
             .copy_from_slice(&old_wsp[L_FRAME12K8 / OPL_DECIM..L_FRAME12K8 / OPL_DECIM + OLD_WSP]);
         self.old_exc
             .copy_from_slice(&old_exc[L_FRAME12K8..L_FRAME12K8 + OLD_EXC]);
-        (mode, prms.len())
+        false
     }
 
     /// `synthesis`: the 12.8 kHz synthesis of `exc` (scaled by `q_new`; modified), its tilt
     /// and HF noise, and the quantised high-band gain correction against the input
     /// `synth16k` (6–7 kHz band). Returns the gain index.
     fn synthesis(&mut self, aq: &[i16], exc: &mut [i16], q_new: i16, synth16k: &[i16]) -> i16 {
-        let mut synth_hi = [0i16; M + L_SUBFR];
-        let mut synth_lo = [0i16; M + L_SUBFR];
-        synth_hi[..M].copy_from_slice(&self.mem_syn_hi);
-        synth_lo[..M].copy_from_slice(&self.mem_syn_lo);
-        syn_filt_32(aq, M, exc, q_new, &mut synth_hi, &mut synth_lo, L_SUBFR);
-        self.mem_syn_hi.copy_from_slice(&synth_hi[L_SUBFR..]);
-        self.mem_syn_lo.copy_from_slice(&synth_lo[L_SUBFR..]);
-        let mut synth = [0i16; L_SUBFR];
-        deemphasis_32(
-            &synth_hi[M..],
-            &synth_lo[M..],
-            &mut synth,
-            PREEMPH_FAC,
-            &mut self.mem_deemph,
-        );
-        highpass_50hz_at_12k8(&mut synth, &mut self.mem_sig_out);
-        let mut hf_sp: [i16; L_SUBFR16K] = synth16k[..L_SUBFR16K].try_into().unwrap();
-        // HF noise at the excitation's energy
-        let mut hf = [0i16; L_SUBFR16K];
-        for v in &mut hf {
-            *v = shr(random(&mut self.seed2), 3);
-        }
-        scale_signal(exc, -3);
-        let q_new = sub(q_new, 3);
-        let mut exp_ener = 0;
-        let ener = extract_h(dot_product12(exc, exc, &mut exp_ener));
-        exp_ener = sub(exp_ener, add(q_new, q_new));
-        let mut exp = 0;
-        let mut tmp = extract_h(dot_product12(&hf, &hf, &mut exp));
-        if tmp > ener {
-            tmp >>= 1;
-            exp = add(exp, 1);
-        }
-        let mut l = l_deposit_h(div_s(tmp, ener));
-        exp = sub(exp, exp_ener);
-        isqrt_n(&mut l, &mut exp);
-        let tmp = extract_h(l_shl(l, add(exp, 1)));
-        for v in &mut hf {
-            *v = mult(*v, tmp);
-        }
-        // tilt of the synthesis → the estimated HF gain
-        hp400_12k8(&mut synth, &mut self.mem_hp400);
-        let mut l = 1i32;
-        for &s in &synth {
-            l = l_mac(l, s, s);
-        }
-        let exp = norm_l(l);
-        let ener = extract_h(l_shl(l, exp));
-        let mut l = 1i32;
-        for i in 1..L_SUBFR {
-            l = l_mac(l, synth[i], synth[i - 1]);
-        }
-        let tmp = extract_h(l_shl(l, exp));
-        let fac = if tmp > 0 { div_s(tmp, ener) } else { 0 };
-        let gain1 = sub(32767, fac);
-        let gain2 = shl(mult(sub(32767, fac), 20480), 1);
-        let (weight1, weight2) = if self.vad_hist > 0 {
-            (0, 32767)
-        } else {
-            (32767, 0)
-        };
-        let mut tmp = add(mult(weight1, gain1), mult(weight2, gain2));
-        if tmp != 0 {
-            tmp = add(tmp, 1);
-        }
-        let hp_est_gain = tmp.max(3277);
+        let (mut synth, mut synth400) = ([0i16; L_SUBFR], [0i16; L_SUBFR]);
+        lf_synthesis(aq, exc, q_new, &mut synth, &mut synth400, &mut self.syn);
+        let mut hf = hf_noise(exc, q_new, &mut self.syn.seed2);
+        let hp_est_gain = hf_gain(&synth400, self.vad_hist);
         // the noise through the weighted LPC, both band-passed; the gain the input needs
         let mut ap = [0i16; MP1];
         weight_a(aq, &mut ap, 19661);
-        wb_syn_filt(&ap, &mut hf, &mut self.mem_syn_hf);
-        filt_6k_7k(&mut hf, &mut self.mem_hf);
+        wb_syn_filt(&ap, &mut hf, &mut self.syn.mem_syn_hf[M16K - M..]);
+        filt_6k_7k(&mut hf, &mut self.syn.mem_hf);
+        let mut hf_sp: [i16; L_SUBFR16K] = synth16k[..L_SUBFR16K].try_into().unwrap();
         filt_6k_7k(&mut hf_sp, &mut self.mem_hf2);
         scale_signal(&mut hf_sp, -1);
-        let mut exp_ener = 0;
-        let ener = extract_h(dot_product12(&hf_sp, &hf_sp, &mut exp_ener));
-        let mut exp = 0;
-        let mut tmp = extract_h(dot_product12(&hf, &hf, &mut exp));
-        if tmp > ener {
-            tmp >>= 1;
-            exp = add(exp, 1);
-        }
-        let mut l = l_deposit_h(div_s(tmp, ener));
-        exp = sub(exp, exp_ener);
-        isqrt_n(&mut l, &mut exp);
-        let hp_calc_gain = extract_h(l_shl(l, exp));
+        let hp_calc_gain = energy_ratio(&hf_sp, 0, &hf, 0);
         let hang = self.dtx.dtx_hangover_count;
         let l = l_shl(l_mult(hang, 4681), 15);
         self.gain_alpha = mult(self.gain_alpha, extract_h(l));

@@ -98,6 +98,36 @@ pub fn zeroed_malloc(b: &mut cc::Build, out: &Path) {
     b.flag("-include").flag(h);
 }
 
+/// A copy of a 3GPP reference's sources in `out` whose overflow and carry flags (two globals of
+/// `basicop2.c`) are per thread, so tests call it in parallel; `overflow_flag()` gives the
+/// calling thread's. (NUL bytes at a file's end, which GCC warns about on every build, dropped.)
+pub fn thread_local_flags(src: &Path, out: &Path) -> std::path::PathBuf {
+    let dir = out.join("c-code");
+    std::fs::create_dir_all(&dir).unwrap();
+    for e in std::fs::read_dir(src).unwrap() {
+        let path = e.unwrap().path();
+        if !path.extension().is_some_and(|x| x == "c" || x == "h" || x == "tab") {
+            continue;
+        }
+        let mut code = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        code.retain(|&c| c != 0);
+        let name = path.file_name().unwrap();
+        if name == "basicop2.c" || name == "basic_op.h" {
+            let text = String::from_utf8(code).unwrap();
+            assert_eq!(text.matches("Flag Overflow").count(), 1, "{}", path.display());
+            code = text
+                .replace("Flag Overflow", "__thread Flag Overflow")
+                .replace("Flag Carry", "__thread Flag Carry")
+                .into_bytes();
+            if name == "basicop2.c" {
+                code.extend(b"\nFlag *overflow_flag(void) { return &Overflow; }\n");
+            }
+        }
+        std::fs::write(dir.join(name), code).unwrap();
+    }
+    dir
+}
+
 /// The words ending in `ext` of a makefile's `VAR = a.o b.o \` list, continued lines included.
 pub fn makefile_list(makefile: &str, var: &str, ext: &str) -> Vec<String> {
     let mut lines = makefile.lines().skip_while(|l| {

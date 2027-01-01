@@ -3,6 +3,29 @@
 One section per release, newest first. The release commit in the repository carries the
 section of each crate it releases.
 
+## 0.4.7 (2027-01-01)
+The output is unchanged, bit for bit, but after `Encoder::reset` (below).
+
+Added
+- `SAMPLE_RATE`, `Mode::bit_rate` (bit/s), `rfc4867::MAX_FRAME_LEN`.
+- `rfc4867::read_storage` reads files joined end to end (`cat`); it took the second file's magic
+  for a frame, and what followed for noise.
+
+Changed
+- `rfc4867::read_storage` goes on after damage: a frame of unknown type ended the file, so one wrong
+  octet could lose the rest of a recording. It still gives the error, then the next frames that fit.
+  Undamaged files, files cut short and `read_frames` read as before.
+- The documentation's decoding loop conceals an unreadable frame like a lost one. With the earlier
+  one (`frame?`), a file cut short gave an error and no audio: **check code copied from it.**
+- README and documentation: which of `amr-nb` and `amr-wb` reads what, lost packets, RTP packing,
+  other sample rates.
+- README, patents: the last expiry is May 2024, not August 2022; two patents that searches turn up,
+  and why they are declared for other codecs.
+
+Fixed
+- `Encoder::reset` gives a new encoder's state. It kept one counter of the voice activity detector
+  (as the reference's homing reset does), which could change later DTX decisions.
+
 ## 0.4.6 (2026-12-31)
 The output is unchanged, bit for bit.
 

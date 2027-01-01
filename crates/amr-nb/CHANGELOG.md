@@ -3,6 +3,24 @@
 One section per release, newest first. The release commit in the repository carries the
 section of each crate it releases.
 
+## 0.2.8 (2027-01-01)
+The output is unchanged, bit for bit.
+
+Added
+- `SAMPLE_RATE`, `Mode::bit_rate` (bit/s), `rfc4867::MAX_FRAME_LEN`.
+- `rfc4867::read_storage` reads files joined end to end (`cat`); it took the second file's magic
+  for a frame, and what followed for noise.
+
+Changed
+- `rfc4867::read_storage` goes on after damage: a frame of unknown type ended the file, so one wrong
+  octet could lose the rest of a recording. It still gives the error, then the next frames that fit.
+  Undamaged files, files cut short and `read_frames` read as before.
+- The documentation's decoding loop conceals an unreadable frame like a lost one. With the earlier
+  one (`frame?`), a file cut short gave an error and no audio: **check code copied from it.**
+- README and documentation: which of `amr-nb` and `amr-wb` reads what, lost packets, RTP packing,
+  other sample rates.
+- The decoder runs ~11% fewer instructions (the fixed-point overflow flag is gone).
+
 ## 0.2.7 (2026-12-31)
 The output is unchanged, bit for bit.
 

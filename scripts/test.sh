@@ -35,14 +35,15 @@ grep -qw sse4_1 /proc/cpuinfo 2>/dev/null || { [ -z "$sse41" ] || echo "test: no
 # no AVX2 here (x86-64): the dispatch configuration runs the portable paths a second time
 [ "${TARGET:-}" = aarch64 ] || [ "$(uname -m)" != x86_64 ] || grep -qw avx2 /proc/cpuinfo 2>/dev/null \
     || echo "test: no AVX2 here: the dispatch configuration runs the portable paths (AVX2 copies untested)"
-# no cargo features. sample-rate: no sinc tables, the converters `new` refuses skipped; AMR: no AVX2
-# detection, so what the shipped build runs on a CPU without it; LC3: its own square root
-nofeat=$(featured | p_args)
+# no cargo features. sample-rate: no sinc tables, the converters `new` refuses skipped; AMR-WB: no
+# AVX2 detection, so what the shipped build runs on a CPU without it (AMR-NB's is `portable`'s
+# code, instruction for instruction; LC3's own square root is tested in `noint-lc3`)
+nofeat=$(featured | grep -vxE 'amr-nb|lc3' | p_args)
 [ -z "$nofeat" ] || configs+=("nofeat|--cfg oracle|target/nofeat|--no-default-features $nofeat")
 # --cfg no_intrinsics: AMR-NB's vectors (release), LC3's tests
 noint="--cfg oracle --cfg portable --cfg no_intrinsics"
 [ ! -d crates/amr-nb ] || configs+=("noint|$noint|target/noint|--release -p amr-nb --test conformance")
-[ ! -d crates/lc3 ] || configs+=("noint-lc3|$noint|target/noint|-p lc3")
+[ ! -d crates/lc3 ] || configs+=("noint-lc3|$noint|target/noint|--no-default-features -p lc3")
 runner=()
 if [ "${TARGET:-}" = aarch64 ]; then
     t=aarch64-unknown-linux-gnu
@@ -78,9 +79,10 @@ build() {
 # fetch scripts; the C build: the compiler's version, the cc crate's version, every CC/CFLAGS
 # environment variable): a passing dispatch run stamps the inputs' hash, and later runs skip
 # them while it is unchanged (the TS 26.173 reference encoder alone is ~125 s of every check).
+c_tests=$(grep -rlE "fn ($(IFS='|'; echo "${C_ONLY[*]}"))\(" crates/*/tests | cut -d/ -f1-3 | sort -u)  # their directories
 c_key=$({
-    find crates/*-sys crates/*/tests scripts/fetch.sh $(grep -lxE '(source|\.) scripts/fetch.sh' scripts/*.sh) scripts/sys_build.rs \
-        -type f | sort | xargs sha256sum
+    find crates/*-sys $c_tests scripts/fetch.sh $(grep -lxE '(source|\.) scripts/fetch.sh' scripts/*.sh) scripts/sys_build.rs \
+        -type f | sort -u | xargs sha256sum
     ${CC:-cc} --version 2>&1
     grep -A1 '^name = "cc"$' Cargo.lock
     env | grep -E '^(HOST_|TARGET_)?(CC|CFLAGS|CRATE_CC_NO_DEFAULTS)[_=]' | sort

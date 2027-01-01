@@ -10,10 +10,10 @@ use super::vad::{
     Vad, vad_complex_detection_update, vad_tone_detection, vad_tone_detection_update,
 };
 use crate::basic_op::{
-    Flag, MAX_16, MAX_32, MIN_16, MIN_32, div_s, l_abs, l_add, l_extract, l_mac, l_mac_dot,
-    l_mac_energy, l_msu, l_shl, l_shr, l_sub, mpy_32, negate, norm_l, round, shl, shr, sub,
+    MAX_16, MAX_32, MIN_16, MIN_32, div_s, energy, l_abs, l_add, l_extract, l_mac, l_mac_dot,
+    l_msu, l_shl, l_shr, l_sub, mpy_32, negate, norm_l, round, shl, shr, sub,
 };
-use crate::cnst::{CodecMode, L_FRAME, PIT_MAX};
+use crate::cnst::{CodecMode, L_FRAME, L_FRAME_BY2, PIT_MAX};
 use crate::gains::gmed_n;
 use crate::math::inv_sqrt;
 use crate::tables::CORRWEIGHT;
@@ -21,7 +21,6 @@ use crate::tables::CORRWEIGHT;
 const THRESHOLD: i32 = 27853;
 const PIT_MIN: usize = 20;
 const PIT_MIN_MR122: usize = 18;
-const L_FRAME_BY2: usize = 80;
 /// Buffer of `PIT_MAX` history samples plus up to one frame.
 const SIG_LEN: usize = PIT_MAX + L_FRAME;
 
@@ -93,9 +92,8 @@ fn comp_corr_exact(
     if e <= MAX_32 as i64 {
         return comp_corr(s, l_frame, lag_max, lag_min, corr);
     }
-    let ov = &mut false;
     for lag in lag_min..=lag_max {
-        corr[lag] = (0..l_frame).fold(0, |t, j| l_mac(t, s[PIT_MAX + j], s[PIT_MAX + j - lag], ov));
+        corr[lag] = (0..l_frame).fold(0, |t, j| l_mac(t, s[PIT_MAX + j], s[PIT_MAX + j - lag]));
     }
 }
 
@@ -113,7 +111,6 @@ pub(super) fn lag_max(
     lag_min: usize,
     cor_max: &mut i16,
     dtx: bool,
-    ov: &mut Flag,
 ) -> (usize, i32, i32) {
     let mut max = MIN_32;
     let mut p_max = lag_max;
@@ -124,10 +121,10 @@ pub(super) fn lag_max(
         }
     }
     // the C's L_mac chain (saturating; opencore wraps)
-    let mut t0 = l_mac_energy(&s[PIT_MAX - p_max..PIT_MAX - p_max + l_frame], ov);
+    let mut t0 = energy(0, &s[PIT_MAX - p_max..PIT_MAX - p_max + l_frame]);
     let r0 = t0;
     if dtx && let Vad::One(v) = vad {
-        vad_tone_detection(v, max, t0, ov);
+        vad_tone_detection(v, max, t0);
     }
     t0 = inv_sqrt(t0);
     if scal_flag {
@@ -161,11 +158,10 @@ pub(crate) fn pitch_ol(
     l_frame: usize,
     idx: i16,
     dtx: bool,
-    ov: &mut Flag,
 ) -> i16 {
     let pit_max = PIT_MAX;
     if dtx && let Vad::One(v) = vad {
-        vad_tone_detection_update(v, matches!(mode, CodecMode::MR475 | CodecMode::MR515), ov);
+        vad_tone_detection_update(v, matches!(mode, CodecMode::MR475 | CodecMode::MR515));
     }
     let n = pit_max + l_frame;
     let mut t0: i32 = 0;
@@ -198,31 +194,23 @@ pub(crate) fn pitch_ol(
     let (mut max1, mut max2, mut max3) = (0i16, 0i16, 0i16);
     let j = 4 * pit_min;
     let (mut p_max1, mut rmax1, mut r01) = lag_max(
-        vad, &corr, &scaled, scal_fac, scal_flag, l_frame, pit_max, j, &mut max1, dtx, ov,
+        vad, &corr, &scaled, scal_fac, scal_flag, l_frame, pit_max, j, &mut max1, dtx,
     );
     let i = j - 1;
     let j = pit_min << 1;
     let (p_max2, rmax2, r02) = lag_max(
-        vad, &corr, &scaled, scal_fac, scal_flag, l_frame, i, j, &mut max2, dtx, ov,
+        vad, &corr, &scaled, scal_fac, scal_flag, l_frame, i, j, &mut max2, dtx,
     );
     let i = j - 1;
     let (p_max3, rmax3, r03) = lag_max(
-        vad, &corr, &scaled, scal_fac, scal_flag, l_frame, i, pit_min, &mut max3, dtx, ov,
+        vad, &corr, &scaled, scal_fac, scal_flag, l_frame, i, pit_min, &mut max3, dtx,
     );
     if dtx
         && idx == 1
         && let Vad::One(v) = vad
     {
         let mut corr_hp_max = 0;
-        hp_max(
-            &corr,
-            &scaled,
-            l_frame,
-            pit_max,
-            pit_min,
-            &mut corr_hp_max,
-            ov,
-        );
+        hp_max(&corr, &scaled, l_frame, pit_max, pit_min, &mut corr_hp_max);
         vad_complex_detection_update(v, corr_hp_max);
     }
     if ((((max1 as i32) * THRESHOLD) >> 15) as i16) < max2 {
@@ -235,8 +223,8 @@ pub(crate) fn pitch_ol(
         (rmax1, r01) = (rmax3, r03);
     }
     if dtx && let Vad::Two(v) = vad {
-        v.l_rmax = l_add(v.l_rmax, rmax1, ov);
-        v.l_r0 = l_add(v.l_r0, r01, ov);
+        v.l_rmax = l_add(v.l_rmax, rmax1);
+        v.l_r0 = l_add(v.l_r0, r01);
     }
     p_max1 as i16
 }
@@ -249,28 +237,27 @@ pub(super) fn hp_max(
     lag_max: usize,
     lag_min: usize,
     cor_hp_max: &mut i16,
-    ov: &mut Flag,
 ) {
     let mut max = MIN_32;
     for i in (lag_min + 1..lag_max).rev() {
         let t0 = l_shl(corr[i], 1);
-        let l_temp = l_sub(t0, corr[i + 1], ov);
-        let t0 = l_abs(l_sub(l_temp, corr[i - 1], ov));
+        let l_temp = l_sub(t0, corr[i + 1]);
+        let t0 = l_abs(l_sub(l_temp, corr[i - 1]));
         if t0 >= max {
             max = t0;
         }
     }
     let mut t0: i32 = 0;
     for n in 0..l_frame {
-        t0 = l_mac(t0, s[PIT_MAX + n], s[PIT_MAX + n], ov);
+        t0 = l_mac(t0, s[PIT_MAX + n], s[PIT_MAX + n]);
     }
     let mut t1: i32 = 0;
     for n in 0..l_frame {
-        t1 = l_mac(t1, s[PIT_MAX + n], s[PIT_MAX + n - 1], ov);
+        t1 = l_mac(t1, s[PIT_MAX + n], s[PIT_MAX + n - 1]);
     }
     let l_temp = l_shl(t0, 1);
     let t1 = l_shl(t1, 1);
-    let t0 = l_abs(l_sub(l_temp, t1, ov));
+    let t0 = l_abs(l_sub(l_temp, t1));
     let shift1 = norm_l(max) - 1;
     let max16 = (l_shl(max, shift1) >> 16) as i16;
     let shift2 = norm_l(t0);
@@ -278,9 +265,9 @@ pub(super) fn hp_max(
     let cor_max = if t016 != 0 { div_s(max16, t016) } else { 0 };
     let shift = shift1 - shift2;
     *cor_hp_max = if shift >= 0 {
-        shr(cor_max, shift, ov)
+        shr(cor_max, shift)
     } else {
-        shl(cor_max, negate(shift), ov)
+        shl(cor_max, negate(shift))
     };
 }
 
@@ -313,11 +300,9 @@ pub(super) fn lag_max_wgh(
     lag_max: usize,
     lag_min: usize,
     old_lag: i16,
-    cor_max: &mut i16,
     wght_flg: i16,
     gain_flg: &mut i16,
     dtx: bool,
-    ov: &mut Flag,
 ) -> usize {
     // The C weights lag i (from lag_max down) by CORRWEIGHT[250 - (lag_max - i)], then (if
     // wght_flg) by CORRWEIGHT[123 + i - old_lag], each an `L_Extract` + `Mpy_32_16`, and keeps
@@ -361,24 +346,23 @@ pub(super) fn lag_max_wgh(
         &s[PIT_MAX..PIT_MAX + l_frame],
         &s[PIT_MAX - p_max..PIT_MAX - p_max + l_frame],
     );
-    let t0 = l_mac_dot(0, x, xl, ov);
-    let t1 = l_mac_energy(xl, ov);
+    let t0 = l_mac_dot(0, x, xl);
+    let t1 = energy(0, xl);
     if dtx {
         match vad {
             Vad::One(v) => {
-                vad_tone_detection_update(v, false, ov);
-                vad_tone_detection(v, t0, t1, ov);
+                vad_tone_detection_update(v, false);
+                vad_tone_detection(v, t0, t1);
             }
             Vad::Two(v) => {
-                v.l_rmax = l_add(v.l_rmax, t0, ov);
-                v.l_r0 = l_add(v.l_r0, t1, ov);
+                v.l_rmax = l_add(v.l_rmax, t0);
+                v.l_r0 = l_add(v.l_r0, t1);
             }
         }
     }
-    let temp = round(t1, ov);
-    let t1 = l_msu(t0, temp, 13107, ov);
-    *gain_flg = round(t1, ov);
-    *cor_max = 0;
+    let temp = round(t1);
+    let t1 = l_msu(t0, temp, 13107);
+    *gain_flg = round(t1);
     p_max
 }
 
@@ -394,29 +378,27 @@ pub(crate) fn pitch_ol_wgh(
     ol_gain_flg: &mut [i16; 2],
     idx: usize,
     dtx: bool,
-    ov: &mut Flag,
 ) -> i16 {
     let pit_max = PIT_MAX;
     let n = pit_max + l_frame;
     let mut t0: i32 = 0;
     for &x in &sig[..n] {
-        t0 = l_mac(t0, x, x, ov);
+        t0 = l_mac(t0, x, x);
     }
     let mut scaled = [0i16; SIG_LEN];
-    if l_sub(t0, MAX_32, ov) == 0 {
+    if l_sub(t0, MAX_32) == 0 {
         for i in 0..n {
-            scaled[i] = shr(sig[i], 3, ov);
+            scaled[i] = shr(sig[i], 3);
         }
-    } else if l_sub(t0, 1_048_576, ov) < 0 {
+    } else if l_sub(t0, 1_048_576) < 0 {
         for i in 0..n {
-            scaled[i] = shl(sig[i], 3, ov);
+            scaled[i] = shl(sig[i], 3);
         }
     } else {
         scaled[..n].copy_from_slice(&sig[..n]);
     }
     let mut corr: Corr = [0; PIT_MAX + 1];
     comp_corr_exact(&scaled, n, l_frame, pit_max, pit_min, &mut corr);
-    let mut max1 = 0;
     let p_max1 = lag_max_wgh(
         vad,
         &corr,
@@ -425,11 +407,9 @@ pub(crate) fn pitch_ol_wgh(
         pit_max,
         pit_min,
         st.old_t0_med,
-        &mut max1,
         st.wght_flg,
         &mut ol_gain_flg[idx],
         dtx,
-        ov,
     ) as i16;
     if ol_gain_flg[idx] > 0 {
         old_lags.copy_within(0..4, 1);
@@ -440,21 +420,13 @@ pub(crate) fn pitch_ol_wgh(
         st.old_t0_med = p_max1;
         st.ada_w = ((st.ada_w as i32 * 29491) >> 15) as i16;
     }
-    st.wght_flg = (sub(st.ada_w, 9830, ov) >= 0) as i16;
+    st.wght_flg = (sub(st.ada_w, 9830) >= 0) as i16;
     if dtx
         && idx == 1
         && let Vad::One(v) = vad
     {
         let mut corr_hp_max = 0;
-        hp_max(
-            &corr,
-            &scaled,
-            l_frame,
-            pit_max,
-            pit_min,
-            &mut corr_hp_max,
-            ov,
-        );
+        hp_max(&corr, &scaled, l_frame, pit_max, pit_min, &mut corr_hp_max);
         vad_complex_detection_update(v, corr_hp_max);
     }
     p_max1
@@ -472,17 +444,16 @@ pub(crate) fn ol_ltp(
     ol_gain_flg: &mut [i16; 2],
     idx: usize,
     dtx: bool,
-    ov: &mut Flag,
 ) -> i16 {
     if mode != CodecMode::MR102 {
         *ol_gain_flg = [0, 0];
     }
     match mode {
         CodecMode::MR475 | CodecMode::MR515 => {
-            pitch_ol(vad, mode, wsp, PIT_MIN, L_FRAME, idx as i16, dtx, ov)
+            pitch_ol(vad, mode, wsp, PIT_MIN, L_FRAME, idx as i16, dtx)
         }
         m if m <= CodecMode::MR795 => {
-            pitch_ol(vad, mode, wsp, PIT_MIN, L_FRAME_BY2, idx as i16, dtx, ov)
+            pitch_ol(vad, mode, wsp, PIT_MIN, L_FRAME_BY2, idx as i16, dtx)
         }
         CodecMode::MR102 => pitch_ol_wgh(
             st,
@@ -494,18 +465,8 @@ pub(crate) fn ol_ltp(
             ol_gain_flg,
             idx,
             dtx,
-            ov,
         ),
-        _ => pitch_ol(
-            vad,
-            mode,
-            wsp,
-            PIT_MIN_MR122,
-            L_FRAME_BY2,
-            idx as i16,
-            dtx,
-            ov,
-        ),
+        _ => pitch_ol(vad, mode, wsp, PIT_MIN_MR122, L_FRAME_BY2, idx as i16, dtx),
     }
 }
 

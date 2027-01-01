@@ -6,13 +6,15 @@
 //! 3500 >> 3), both newer than opencore 0.1.6. NO_DATA handling stays opencore's, before
 //! CR 26.173-0027..29 (September 2007): every NO_DATA frame counts as DTX for the hangover
 //! logic. The CRs' `dtx_vad_hist` rule (a NO_DATA frame during speech is DTX only after 8
-//! frames without voice activity) is deliberately absent: it is covered by a live patent.
+//! frames without voice activity) is deliberately absent: Nokia declared a patent for it
+//! (README, Patents).
 
 use crate::basic_op::*;
 use crate::bits::Bits;
-use crate::cnst::{ISF_GAP, L_FRAME12K8, M, RANDOM_INITSEED, RxFrameType};
+use crate::cnst::{ISF_BITS_SID, ISF_GAP, L_FRAME12K8, M, RANDOM_INITSEED, RxFrameType};
 use crate::excitation::noise_gen_amrwb;
 use crate::lpc::disf_ns;
+use crate::tables::ISF_INIT;
 
 pub(crate) const SPEECH: i16 = 0;
 pub(crate) const DTX: i16 = 1;
@@ -52,56 +54,30 @@ pub(crate) struct DtxDecState {
 }
 
 impl DtxDecState {
-    pub(crate) fn new(isf_init: &[i16; M]) -> Self {
-        let mut st = Self {
+    /// `dtx_dec_amr_wb_reset`.
+    pub(crate) fn new() -> Self {
+        Self {
             since_last_sid: 0,
-            true_sid_period_inv: 0,
-            log_en: 0,
-            old_log_en: 0,
-            isf: [0; M],
-            isf_old: [0; M],
-            cng_seed: 0,
-            isf_hist: [0; M * DTX_HIST_SIZE],
-            log_en_hist: [0; DTX_HIST_SIZE],
+            true_sid_period_inv: 1 << 13,
+            log_en: 3500,
+            old_log_en: 3500,
+            isf: ISF_INIT,
+            isf_old: ISF_INIT,
+            cng_seed: RANDOM_INITSEED,
+            isf_hist: core::array::from_fn(|i| ISF_INIT[i % M]),
+            // CR 0030: the history holds log energies scaled down by 2^3 (opencore: 3500)
+            log_en_hist: [3500 >> 3; DTX_HIST_SIZE],
             hist_ptr: 0,
-            dtx_hangover_count: 0,
-            dec_ana_elapsed_count: 0,
+            dtx_hangover_count: DTX_HANG_CONST,
+            dec_ana_elapsed_count: 32767,
             sid_frame: false,
             valid_data: false,
             dtx_hangover_added: false,
             dtx_global_state: SPEECH,
             data_updated: false,
-            dither_seed: 0,
+            dither_seed: RANDOM_INITSEED,
             cn_dith: false,
-        };
-        st.reset(isf_init);
-        st
-    }
-
-    /// `dtx_dec_amr_wb_reset`.
-    pub(crate) fn reset(&mut self, isf_init: &[i16; M]) {
-        self.since_last_sid = 0;
-        self.true_sid_period_inv = 1 << 13;
-        self.log_en = 3500;
-        self.old_log_en = 3500;
-        self.cng_seed = RANDOM_INITSEED;
-        self.hist_ptr = 0;
-        self.isf = *isf_init;
-        self.isf_old = *isf_init;
-        for h in self.isf_hist.as_chunks_mut::<M>().0 {
-            h.copy_from_slice(isf_init);
         }
-        // CR 0030: the history holds log energies scaled down by 2^3 (opencore: 3500)
-        self.log_en_hist = [3500 >> 3; DTX_HIST_SIZE];
-        self.dtx_hangover_count = DTX_HANG_CONST;
-        self.dec_ana_elapsed_count = 32767;
-        self.sid_frame = false;
-        self.valid_data = false;
-        self.dtx_hangover_added = false;
-        self.dtx_global_state = SPEECH;
-        self.data_updated = false;
-        self.dither_seed = RANDOM_INITSEED;
-        self.cn_dith = false;
     }
 
     /// `dtx_dec_amr_wb`: comfort-noise excitation `exc2` (one frame) and ISFs.
@@ -148,7 +124,7 @@ impl DtxDecState {
                     1 << 14
                 };
                 let mut ind = [0i16; 5];
-                for (k, n) in [6, 6, 6, 5, 5].into_iter().enumerate() {
+                for (k, n) in ISF_BITS_SID.into_iter().enumerate() {
                     ind[k] = prms.parm(n);
                 }
                 disf_ns(&ind, &mut self.isf);
@@ -189,24 +165,7 @@ impl DtxDecState {
         let mut e = extract_h(l_log_en_int);
         let m = (sub_int32(l_log_en_int, l_deposit_h(e)) >> 1) as i16;
         e = e.wrapping_add(15);
-        let mut level32 = power_of_2(e, m);
-        let exp0 = normalize_amr_wb(level32);
-        level32 = level32.wrapping_shl(exp0 as u32);
-        let exp0 = 15 - exp0;
-        let level = (level32 >> 16) as i16;
-
-        // white noise scaled to the level
-        for v in exc2.iter_mut() {
-            *v = noise_gen_amrwb(&mut self.cng_seed) >> 4;
-        }
-        let mut exp = 0i16;
-        let mut ener32 = dot_product12(exc2, exc2, &mut exp);
-        one_ov_sqrt_norm(&mut ener32, &mut exp);
-        let gain = mult_int16(level, extract_h(ener32));
-        let exp = exp.wrapping_add(exp0).wrapping_add(4);
-        for v in exc2.iter_mut() {
-            *v = shl_int16(mult_int16(*v, gain), exp);
-        }
+        cn_excitation(power_of_2(e, m), &mut self.cng_seed, exc2);
 
         if new_state == DTX_MUTE {
             let mut len = self.since_last_sid.min(32);
@@ -303,6 +262,23 @@ impl DtxDecState {
             }
         }
         new_state
+    }
+}
+
+/// The comfort-noise excitation, decoder and encoder alike: white noise at `level32`.
+pub(crate) fn cn_excitation(level32: i32, seed: &mut i16, exc2: &mut [i16; L_FRAME12K8]) {
+    let exp0 = normalize_amr_wb(level32);
+    let level = extract_h(level32 << exp0);
+    for v in exc2.iter_mut() {
+        *v = noise_gen_amrwb(seed) >> 4;
+    }
+    let mut exp = 0i16;
+    let mut ener32 = dot_product12(exc2, exc2, &mut exp);
+    one_ov_sqrt_norm(&mut ener32, &mut exp);
+    let gain = mult_int16(level, extract_h(ener32));
+    let exp = exp + (15 - exp0) + 4;
+    for v in exc2.iter_mut() {
+        *v = shl_int16(mult_int16(*v, gain), exp);
     }
 }
 

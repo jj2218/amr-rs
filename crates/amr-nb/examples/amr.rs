@@ -9,23 +9,17 @@
 //! `ffmpeg -i in.wav -f s16le -ar 8000 -ac 1 speech.raw`. `mode` is the bit rate in kbit/s
 //! (4.75, 5.15, 5.9, 6.7, 7.4, 7.95, 10.2, 12.2; default 12.2); `dtx` turns on discontinuous
 //! transmission with VAD option 1. A final partial frame is padded with silence. Decoding
-//! conceals frames of other codecs (types 9–11) like lost ones.
+//! conceals unreadable frames like lost ones.
 
-use amr_nb::{Decoder, Dtx, Encoder, L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType, rfc4867};
+use amr_nb::{Decoder, Dtx, Encoder, L_FRAME, Mode, rfc4867};
 use std::error::Error;
+use std::process::ExitCode;
 
+/// The mode of a bit rate in kbit/s ("12.2").
 fn mode(rate: &str) -> Option<Mode> {
-    Some(match rate {
-        "4.75" => Mode::MR475,
-        "5.15" => Mode::MR515,
-        "5.9" => Mode::MR59,
-        "6.7" => Mode::MR67,
-        "7.4" => Mode::MR74,
-        "7.95" => Mode::MR795,
-        "10.2" => Mode::MR102,
-        "12.2" => Mode::MR122,
-        _ => return None,
-    })
+    let kbps: f64 = rate.parse().ok()?;
+    let rate = (kbps * 1000.0).round() as u32;
+    Mode::ALL.into_iter().find(|m| m.bit_rate() == rate)
 }
 
 fn encode(input: &str, output: &str, mode: Mode, dtx: Dtx) -> Result<usize, Box<dyn Error>> {
@@ -55,16 +49,13 @@ fn decode(input: &str, output: &str) -> Result<usize, Box<dyn Error>> {
     let mut out = Vec::new();
     let mut n = 0;
     for frame in rfc4867::read_storage(&file)? {
+        // Conceal an unreadable frame like a lost one; reading goes on at the next that fit.
+        let frame = frame.unwrap_or_else(|e| {
+            eprintln!("{input}: frame {n}: {e} (concealed)");
+            rfc4867::Frame::no_data()
+        });
         let mut pcm = [0i16; L_FRAME];
-        match frame {
-            Ok(f) => dec.decode_frame(&f, &mut pcm),
-            // A frame of another codec (types 9..=11): conceal it, keep the timing.
-            Err(rfc4867::Error::UnsupportedFrameType(_)) => {
-                let bits = [0; MAX_SERIAL_SIZE];
-                dec.decode(RxFrameType::NoData, Mode::MR475, &bits, &mut pcm);
-            }
-            Err(e) => return Err(e.into()), // truncated: the stream ends
-        }
+        dec.decode_frame(&frame, &mut pcm);
         out.extend(pcm.iter().flat_map(|s| s.to_le_bytes()));
         n += 1;
     }
@@ -72,11 +63,16 @@ fn decode(input: &str, output: &str) -> Result<usize, Box<dyn Error>> {
     Ok(n)
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let frames = run(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
-    eprintln!("{frames} frames ({:.2} s)", frames as f64 * 0.02);
-    Ok(())
+    match run(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
+        Ok(frames) => eprintln!("{frames} frames ({:.2} s)", frames as f64 * 0.02),
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 /// The command line without the program name; the number of frames written. Public for the

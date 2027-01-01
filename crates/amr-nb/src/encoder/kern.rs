@@ -164,9 +164,9 @@ fn kernel_timing() {
         let mut r = lsf[i];
         bb(vq_subvec4(&mut r[6..], bb(&cols(&DICO3_SOA)), &wf[i][6..]));
     });
-    let (mut dn, mut ov) = ([0i16; 40], false);
+    let mut dn = [0i16; 40];
     time("cor_h_x", |i| {
-        cor_h_x(bb(&hs[i]), bb(&xs[i]), bb(&mut dn), 1, &mut ov)
+        cor_h_x(bb(&hs[i]), bb(&xs[i]), bb(&mut dn), 1)
     });
     let (mut sg, mut dn2) = ([0i16; 40], [0i16; 40]);
     time("set_sign", |i| {
@@ -180,10 +180,10 @@ fn kernel_timing() {
     let mut lev = crate::encoder::lpc::LevinsonState::default();
     for (x, a) in wins.iter_mut().zip(&mut azs) {
         signal(&mut g, x);
-        let (mut rh, mut rl, mut rc, mut ov) = ([0i16; 11], [0i16; 11], [0i16; 4], false);
+        let (mut rh, mut rl, mut rc) = ([0i16; 11], [0i16; 11], [0i16; 4]);
         crate::encoder::lpc::autocorr(x, 10, &mut rh, &mut rl, &crate::tables::WINDOW_200_40);
         crate::encoder::lpc::lag_window(10, &mut rh, &mut rl);
-        crate::encoder::lpc::levinson(&mut lev, &rh, &rl, a, &mut rc, &mut ov);
+        crate::encoder::lpc::levinson(&mut lev, &rh, &rl, a, &mut rc);
     }
     let (mut rh, mut rl) = ([0i16; 11], [0i16; 11]);
     time("autocorr", |i| {
@@ -207,7 +207,7 @@ fn kernel_timing() {
     time("mr475_gain_quant", |i| {
         let (a, b) = &gins[i];
         let mut st = crate::gains::GcPredState::default();
-        let (mut r, mut ov) = ([0i16; 4], false);
+        let mut r = [0i16; 4];
         let [p0, c0, p1, c1] = &mut r;
         bb(crate::encoder::gain_q::mr475_gain_quant(
             &mut st,
@@ -229,13 +229,12 @@ fn kernel_timing() {
             c0,
             p1,
             c1,
-            &mut ov,
         ));
     });
     let cv = [3usize, 9, 21, 37];
     let sgn = [32767i16, -32768, 32767, -32768];
     time("filtered_code 4", |i| {
-        filtered_code(bb(&hs[i]), bb(&cv), &sgn, bb(&mut y), &mut ov)
+        filtered_code(bb(&hs[i]), bb(&cv), &sgn, bb(&mut y))
     });
     let mut t = tables();
     for mode in [
@@ -303,7 +302,6 @@ fn kernel_timing() {
             q2,
             &mut ana,
             &mut pos,
-            &mut ov,
         );
         bb(r);
     });
@@ -351,15 +349,15 @@ fn kernel_timing() {
     for s in signs.iter_mut().flatten() {
         *s = if g.u64() & 1 == 0 { 32767 } else { -32767 };
     }
-    let (mut rr, mut ov, mut o) = ([[0i16; 40]; 40], false, 0);
+    let (mut rr, mut o) = ([[0i16; 40]; 40], 0);
     let mut rt = RrTm::ZERO;
     time("cor_h_tm", |i| {
-        cor_h_tm(bb(&hs[i]), bb(&signs[i]), bb(&mut rt), &mut ov)
+        cor_h_tm(bb(&hs[i]), bb(&signs[i]), bb(&mut rt))
     });
     // MR475/MR515's calls: blocks of different residues (sub_nr 1), of equal ones (sub_nr 0)
     time("cor_h_blocks", |i| {
         let b = [[[3, 0], [4, 2]], [[2, 0], [3, 1]]][i & 1];
-        crate::simd::cor_h_blocks(bb(&hs[i]), bb(&signs[i]), bb(&mut rt), &b, &mut ov)
+        crate::simd::cor_h_blocks(bb(&hs[i]), bb(&signs[i]), bb(&mut rt), &b)
     });
     fn c_search<const T: usize, const P: usize>(
         (dn, rr, ip, pm): &SearchIn<T, P>,
@@ -426,7 +424,7 @@ fn kernel_timing() {
     time("cor_h_search_8i40", |i| {
         let (h, sign, dn, ipos, pm) = bb(&sins[i]);
         let (mut ip, mut cv) = (*ipos, [0usize; 8]);
-        cor_h_search_8i40(h, sign, dn, &mut ip, pm, &mut cv, &mut ov);
+        cor_h_search_8i40(h, sign, dn, &mut ip, pm, &mut cv);
         bb(cv);
     });
     time("cor_h_search_8i40 C", |i| {

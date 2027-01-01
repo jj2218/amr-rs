@@ -37,8 +37,35 @@ pub(crate) const NBBITS_20K: i16 = 397;
 pub(crate) const NBBITS_23K: i16 = 461;
 pub(crate) const NBBITS_24K: i16 = 477;
 
+/// Serial bits of the ISF indices (6.60 and the other rates).
+pub(crate) const ISF_BITS_36: [usize; 5] = [8, 8, 7, 7, 6];
+pub(crate) const ISF_BITS_46: [usize; 7] = [8, 8, 6, 7, 7, 5, 5];
+/// Serial bits of a SID frame's ISF indices.
+pub(crate) const ISF_BITS_SID: [usize; 5] = [6, 6, 6, 5, 5];
+
+/// The 4-track codebook of an `nb_bits` frame (8.85 kbit/s and up): its size in bits, and the
+/// serial bits of its indices.
+pub(crate) fn codebook_4t(nb_bits: i16) -> (i16, &'static [usize]) {
+    match nb_bits {
+        NBBITS_9K => (20, &[5; 4]),
+        NBBITS_12K => (36, &[9; 4]),
+        NBBITS_14K => (44, &[13, 13, 9, 9]),
+        NBBITS_16K => (52, &[13; 4]),
+        NBBITS_18K => (64, &[2, 2, 2, 2, 14, 14, 14, 14]),
+        NBBITS_20K => (72, &[10, 10, 2, 2, 10, 10, 14, 14]),
+        _ => (88, &[11; 8]),
+    }
+}
+
+/// The lowest of the 16 lags a relative lag index can give around `t0`.
+pub(crate) fn lag_range_start(t0: i16) -> i16 {
+    (t0 - 8).clamp(PIT_MIN, PIT_MAX as i16 - 15)
+}
+
 /// Samples per 20 ms output frame (16 kHz).
 pub const L_FRAME: usize = 320;
+/// The PCM sample rate in Hz, of the encoder's input and the decoder's output.
+pub const SAMPLE_RATE: u32 = 16_000;
 /// The most serial bits a frame carries (23.85 kbit/s).
 pub const MAX_SERIAL_SIZE: usize = 477;
 
@@ -85,6 +112,13 @@ impl Mode {
     #[must_use]
     pub fn from_index(n: usize) -> Option<Mode> {
         Self::ALL.get(n).copied()
+    }
+
+    /// The bit rate in bit/s, e.g. 12650 for [`Mode::MD1265`]. To find the mode of a rate:
+    /// `Mode::ALL.into_iter().find(|m| m.bit_rate() == 12650)`.
+    #[must_use]
+    pub fn bit_rate(self) -> u32 {
+        self.bits() as u32 * 50 // frames per second
     }
 
     /// Serial bits in a speech frame of this mode.

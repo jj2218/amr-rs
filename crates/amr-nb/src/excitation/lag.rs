@@ -1,6 +1,6 @@
 //! Pitch lag decoding (`dec_lag3.cpp`, `dec_lag6.cpp`).
 
-use crate::basic_op::{Flag, mult, sub};
+use crate::basic_op::{mult, sub};
 
 /// `Dec_lag3`: 1/3-resolution lag decoding (all modes but MR122). Returns `(T0, T0_frac)`.
 #[allow(clippy::too_many_arguments)]
@@ -11,14 +11,13 @@ pub(crate) fn dec_lag3(
     i_subfr: i16,
     t0_prev: i16,
     flag4: i16,
-    ov: &mut Flag,
 ) -> (i16, i16) {
     let t0;
     let t0_frac;
     if i_subfr == 0 {
         if index < 197 {
             let mut tmp_lag = index.wrapping_add(2);
-            tmp_lag = mult(tmp_lag, 10923, ov);
+            tmp_lag = mult(tmp_lag, 10923);
             let mut i = tmp_lag.wrapping_add(19);
             t0 = i;
             i <<= 1;
@@ -39,7 +38,7 @@ pub(crate) fn dec_lag3(
         t0_frac = tmp_lag.wrapping_sub(i);
     } else {
         let mut tmp_lag = t0_prev;
-        let mut i = sub(tmp_lag, t0_min, ov);
+        let mut i = sub(tmp_lag, t0_min);
         if i > 5 {
             tmp_lag = t0_min.wrapping_add(5);
         }
@@ -183,8 +182,8 @@ mod vs_ref {
             } else {
                 t0_prev
             };
-            let mut ro = false;
-            let r = dec_lag3(index, t0_min, t0_max, i_subfr, t0_prev, flag4, &mut ro);
+            let _ro = false;
+            let r = dec_lag3(index, t0_min, t0_max, i_subfr, t0_prev, flag4);
             let (mut t0, mut fr, mut co) = (0, 0, 0);
             unsafe {
                 c_dec_lag3(
@@ -192,8 +191,8 @@ mod vs_ref {
                 )
             };
             assert_eq!(
-                (r, ro),
-                ((t0, fr), co != 0),
+                (r),
+                (t0, fr),
                 "Dec_lag3({index},{t0_min},{t0_max},{i_subfr},{t0_prev},{flag4})"
             );
         }
@@ -211,15 +210,11 @@ mod vs_ref {
                 (g.u64() % 64) as i16
             };
             let t0_in = 18 + (g.u64() % 126) as i16;
-            let (mut rt0, ro) = (t0_in, false);
+            let (mut rt0, _ro) = (t0_in, false);
             let rf = dec_lag6(index, 18, 143, i_subfr, &mut rt0);
             let (mut t0, mut fr, mut co) = (t0_in, 0, 0);
             unsafe { c_dec_lag6(index, 18, 143, i_subfr, &mut t0, &mut fr, &mut co) };
-            assert_eq!(
-                (rt0, rf, ro),
-                (t0, fr, co != 0),
-                "Dec_lag6({index},{i_subfr},{t0_in})"
-            );
+            assert_eq!((rt0, rf), (t0, fr), "Dec_lag6({index},{i_subfr},{t0_in})");
         }
     }
 }

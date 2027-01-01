@@ -2,7 +2,7 @@
 //! Table-pointer arguments (`startPos_ptr`, `dgray_ptr`) are replaced by the tables themselves.
 
 use super::L_SUBFR;
-use crate::basic_op::{Flag, add, l_mult, l_shr, mult, negate, shl};
+use crate::basic_op::{add, l_mult, l_shr, mult, negate, shl};
 use crate::tables::{DGRAY, STARTPOS};
 
 /// Writes the pulse amplitudes of `pos` into the zeroed `cod`, as all the 2/3/4-pulse
@@ -16,18 +16,12 @@ fn place_pulses(pos: &[i16], mut sign: i16, cod: &mut [i16]) {
 }
 
 /// `decode_2i40_9bits` (MR475/MR515).
-pub(crate) fn decode_2i40_9bits(
-    sub_nr: i16,
-    sign: i16,
-    mut index: i16,
-    cod: &mut [i16],
-    ov: &mut Flag,
-) {
+pub(crate) fn decode_2i40_9bits(sub_nr: i16, sign: i16, mut index: i16, cod: &mut [i16]) {
     let mut pos = [0i16; 2];
     let mut j = index & 64;
     j >>= 3;
     let mut i = index & 7;
-    let mut k = shl(sub_nr, 1, ov);
+    let mut k = shl(sub_nr, 1);
     k = k.wrapping_add(j);
     pos[0] = i.wrapping_mul(5).wrapping_add(STARTPOS[k as usize]);
     k += 1;
@@ -101,71 +95,70 @@ fn decompress10(
     index2: usize,
     index3: usize,
     pos_indx: &mut [i16],
-    ov: &mut Flag,
 ) {
     if msbs > 124 {
         msbs = 124;
     }
-    let mut ia = mult(msbs, 1311, ov);
-    let mut t = l_mult(ia, 25, ov);
+    let mut ia = mult(msbs, 1311);
+    let mut t = l_mult(ia, 25);
     ia = (msbs as i32).wrapping_sub(t >> 1) as i16;
-    let mut ib = mult(ia, 6554, ov);
-    t = l_mult(ib, 5, ov);
+    let mut ib = mult(ia, 6554);
+    t = l_mult(ib, 5);
     ib = ia.wrapping_sub((t >> 1) as i16);
-    ib = shl(ib, 1, ov);
+    ib = shl(ib, 1);
     let mut ic = lsbs.wrapping_sub((lsbs >> 2) << 2);
     pos_indx[index1] = ib.wrapping_add(ic & 1);
-    ib = mult(ia, 6554, ov);
-    ib = shl(ib, 1, ov);
+    ib = mult(ia, 6554);
+    ib = shl(ib, 1);
     pos_indx[index2] = ib.wrapping_add(ic >> 1);
     ib = lsbs >> 2;
-    ic = mult(msbs, 1311, ov);
-    ic = shl(ic, 1, ov);
-    pos_indx[index3] = add(ib, ic, ov);
+    ic = mult(msbs, 1311);
+    ic = shl(ic, 1);
+    pos_indx[index3] = add(ib, ic);
 }
 
 /// `NB_TRACK_MR102` (cnst.h).
 const NB_TRACK_MR102: usize = 4;
 
 /// `decompress_code` (static in d8_31pf.cpp).
-fn decompress_code(indx: &[i16], sign_indx: &mut [i16], pos_indx: &mut [i16], ov: &mut Flag) {
+fn decompress_code(indx: &[i16], sign_indx: &mut [i16], pos_indx: &mut [i16]) {
     sign_indx[..NB_TRACK_MR102].copy_from_slice(&indx[..NB_TRACK_MR102]);
     let mut msbs = indx[NB_TRACK_MR102] >> 3;
     let mut lsbs = indx[NB_TRACK_MR102] & 7;
-    decompress10(msbs, lsbs, 0, 4, 1, pos_indx, ov);
+    decompress10(msbs, lsbs, 0, 4, 1, pos_indx);
     msbs = indx[NB_TRACK_MR102 + 1] >> 3;
     lsbs = indx[NB_TRACK_MR102 + 1] & 7;
-    decompress10(msbs, lsbs, 2, 6, 5, pos_indx, ov);
+    decompress10(msbs, lsbs, 2, 6, 5, pos_indx);
     msbs = indx[NB_TRACK_MR102 + 2] >> 2;
     lsbs = indx[NB_TRACK_MR102 + 2] & 3;
-    let mut t = l_mult(msbs, 25, ov);
+    let mut t = l_mult(msbs, 25);
     let mut ia = l_shr(t, 1) as i16;
     ia = ia.wrapping_add(12);
     let msbs0_24 = ia >> 5;
-    ia = mult(msbs0_24, 6554, ov);
+    ia = mult(msbs0_24, 6554);
     ia &= 1;
-    let mut ib = mult(msbs0_24, 6554, ov);
-    t = l_mult(ib, 5, ov);
+    let mut ib = mult(msbs0_24, 6554);
+    t = l_mult(ib, 5);
     ib = msbs0_24.wrapping_sub((t >> 1) as i16);
     if ia == 1 {
         ib = 4i16.wrapping_sub(ib);
     }
-    ib = shl(ib, 1, ov);
+    ib = shl(ib, 1);
     ia = lsbs & 1;
-    pos_indx[3] = add(ib, ia, ov);
-    ia = mult(msbs0_24, 6554, ov);
-    ia = shl(ia, 1, ov);
+    pos_indx[3] = add(ib, ia);
+    ia = mult(msbs0_24, 6554);
+    ia = shl(ia, 1);
     pos_indx[7] = ia.wrapping_add(lsbs >> 1);
 }
 
 /// `dec_8i40_31bits` (MR102): `index` holds the 7 codebook parameters.
-pub(crate) fn dec_8i40_31bits(index: &[i16], cod: &mut [i16], ov: &mut Flag) {
+pub(crate) fn dec_8i40_31bits(index: &[i16], cod: &mut [i16]) {
     const POS_CODE: i16 = 8191;
     const NEG_CODE: i16 = 8191;
     let mut linear_signs = [0i16; NB_TRACK_MR102];
     let mut linear_codewords = [0i16; 8];
     cod[..L_SUBFR].fill(0);
-    decompress_code(index, &mut linear_signs, &mut linear_codewords, ov);
+    decompress_code(index, &mut linear_signs, &mut linear_codewords);
     for j in 0..NB_TRACK_MR102 {
         let pos1 = (linear_codewords[j] << 2).wrapping_add(j as i16);
         let mut sign = if linear_signs[j] == 0 {
@@ -277,16 +270,12 @@ mod vs_ref {
             let (sub, sign, idx) = ((g.u64() % 4) as i16, bits(&mut g, 2), bits(&mut g, 7));
             let mut r = junk(&mut g);
             let mut c = r;
-            let (mut ro, mut co) = (false, 0);
-            decode_2i40_9bits(sub, sign, idx, &mut r, &mut ro);
+            let (_ro, mut co) = (false, 0);
+            decode_2i40_9bits(sub, sign, idx, &mut r);
             unsafe {
                 c_decode_2i40_9bits(sub, sign, idx, STARTPOS.as_ptr(), c.as_mut_ptr(), &mut co)
             };
-            assert_eq!(
-                (r, ro),
-                (c, co != 0),
-                "decode_2i40_9bits({sub},{sign},{idx})"
-            );
+            assert_eq!((r), (c), "decode_2i40_9bits({sub},{sign},{idx})");
 
             // decode_2i40_11bits: index 9 bits, sign 2 bits (MR59).
             let (sign, idx) = (bits(&mut g, 2), bits(&mut g, 9));
@@ -336,10 +325,10 @@ mod vs_ref {
             let mut r = junk(&mut g);
             let mut c = r;
             let mut ci = idx;
-            let (mut ro, mut co) = (false, 0);
-            dec_8i40_31bits(&idx, &mut r, &mut ro);
+            let (_ro, mut co) = (false, 0);
+            dec_8i40_31bits(&idx, &mut r);
             unsafe { c_dec_8i40_31bits(ci.as_mut_ptr(), c.as_mut_ptr(), &mut co) };
-            assert_eq!((r, ro), (c, co != 0), "dec_8i40_31bits({idx:?})");
+            assert_eq!((r), (c), "dec_8i40_31bits({idx:?})");
         }
     }
 

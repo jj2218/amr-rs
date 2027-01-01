@@ -883,7 +883,6 @@ mod vs_ref {
     use super::*;
     use crate::encoder::acelp2::vs_ref::search_input;
     use crate::testutil::Rng;
-    use ref26173_sys::with_ref;
 
     use ref26173_sys::{
         refwb_ACELP_4t64_fx, refwb_quant_3p_3N1, refwb_quant_4p_4N, refwb_quant_5p_5N,
@@ -931,21 +930,19 @@ mod vs_ref {
             let (mut code, mut ix) = ([0i16; L_SUBFR], [0i16; 8]);
             let (mut codec, mut yc, mut ixc) = ([0i16; L_SUBFR], y, [0i16; 8]);
             acelp_4t64_fx(&mut dn, &cn, &h, &mut code, &mut y, nb, ser, &mut ix);
-            with_ref(|| {
-                // SAFETY: 64-sample vectors, 8 indices.
-                unsafe {
-                    refwb_ACELP_4t64_fx(
-                        dnc.as_mut_ptr(),
-                        cn.as_mut_ptr(),
-                        h.as_mut_ptr(),
-                        codec.as_mut_ptr(),
-                        yc.as_mut_ptr(),
-                        nb,
-                        ser,
-                        ixc.as_mut_ptr(),
-                    )
-                }
-            });
+            // SAFETY: 64-sample vectors, 8 indices.
+            unsafe {
+                refwb_ACELP_4t64_fx(
+                    dnc.as_mut_ptr(),
+                    cn.as_mut_ptr(),
+                    h.as_mut_ptr(),
+                    codec.as_mut_ptr(),
+                    yc.as_mut_ptr(),
+                    nb,
+                    ser,
+                    ixc.as_mut_ptr(),
+                )
+            }
             assert_eq!(
                 (dn, code, y, ix),
                 (dnc, codec, yc, ixc),
@@ -991,19 +988,17 @@ mod vs_ref {
             let k = 2 + (r.u64() % 3) as i16;
             let q: [i16; 6] = std::array::from_fn(|i| p[i] & ((2 << k) - 1) | (p[i] & 16));
             let mut qq = q;
-            with_ref(|| {
-                // SAFETY: up to 6 positions.
-                unsafe {
-                    assert_eq!(quant_4p_4n(&p, 4), refwb_quant_4p_4N(p.as_mut_ptr(), 4));
-                    assert_eq!(quant_5p_5n(&p, 4), refwb_quant_5p_5N(p.as_mut_ptr(), 4));
-                    assert_eq!(quant_6p_6n_2(&p, 4), refwb_quant_6p_6N_2(p.as_mut_ptr(), 4));
-                    assert_eq!(
-                        quant_3p_3n1(q[0], q[1], q[2], k),
-                        refwb_quant_3p_3N1(qq[0], qq[1], qq[2], k)
-                    );
-                    let _ = &mut qq;
-                }
-            });
+            // SAFETY: up to 6 positions.
+            unsafe {
+                assert_eq!(quant_4p_4n(&p, 4), refwb_quant_4p_4N(p.as_mut_ptr(), 4));
+                assert_eq!(quant_5p_5n(&p, 4), refwb_quant_5p_5N(p.as_mut_ptr(), 4));
+                assert_eq!(quant_6p_6n_2(&p, 4), refwb_quant_6p_6N_2(p.as_mut_ptr(), 4));
+                assert_eq!(
+                    quant_3p_3n1(q[0], q[1], q[2], k),
+                    refwb_quant_3p_3N1(qq[0], qq[1], qq[2], k)
+                );
+                let _ = &mut qq;
+            }
         }
     }
 }

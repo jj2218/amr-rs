@@ -1,27 +1,18 @@
 //! `reset()` against a fresh instance (the oracle): stream X, `reset`, stream Y must equal a
-//! new encoder or decoder on Y. The resets assign state field by field; a field left out
-//! would leak X into Y. X drives the stateful paths (loud noise, mode switches, DTX hangover
+//! new encoder or decoder on Y. A field a reset leaves out would leak
+//! X into Y. X drives the stateful paths (loud noise, mode switches, DTX hangover
 //! and comfort noise, bad and lost frames); Y has speech-like input and silence. Modes switch
-//! every frame, so mode-specific state (6.60/8.85 pitch-gain clipping) is read on speech.
+//! every frame, so mode-specific state (4.75/5.15 pitch-gain clipping) is read on speech.
 //! Mutants (2026-11-18, one field dropped from a reset each): pre-processing and post-filter
 //! states fail. Equivalent after a reset: `sid.reset()` (the VAD's reset hangover sends speech
 //! frames first, which re-initialise the SID state) and the decoder's `prev_mode` (NO_DATA
 //! concealment from an all-zero state is the same in every mode).
 use amr_nb::{Decoder, Dtx, Encoder, L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType};
 
-/// xorshift64*: deterministic, no dependencies.
-struct Rng(u64);
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
-    }
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() >> 33) as usize % n
-    }
-}
+#[path = "../src/testutil.rs"]
+#[allow(dead_code)]
+mod testutil;
+use testutil::Rng;
 
 /// Frames of a tone with noise at `level` (0: digital silence); `n` frames.
 fn signal(rng: &mut Rng, n: usize, level: i32) -> Vec<[i16; L_FRAME]> {
@@ -72,7 +63,7 @@ fn encoder_reset_equals_a_fresh_encoder() {
     for (dtx, (end_loud, silence_first)) in
         cases.flat_map(|(d, e)| [(d, (e, false)), (d, (e, true))])
     {
-        let mut rng = Rng(0x5eed_0001);
+        let mut rng = Rng::new(0x5eed_0001);
         let (x, y) = (disturb(&mut rng, end_loud), clean(&mut rng, silence_first));
         let mut enc = Encoder::new(dtx);
         for (i, f) in x.iter().enumerate() {
@@ -102,18 +93,18 @@ fn decoder_reset_equals_a_fresh_decoder() {
         SidBad,
         NoData,
     ];
-    let mut rng = Rng(0x5eed_0002);
+    let mut rng = Rng::new(0x5eed_0002);
     let mut dec = Decoder::new();
     let mut pcm = [0i16; L_FRAME];
     // X: random bits and frame types (bad frames, comfort noise, concealment state).
     for i in 0..200 {
-        let bits: [i16; MAX_SERIAL_SIZE] = std::array::from_fn(|_| (rng.next() & 1) as i16);
+        let bits: [i16; MAX_SERIAL_SIZE] = std::array::from_fn(|_| (rng.u64() & 1) as i16);
         let t = if i % 3 == 0 {
-            types[rng.below(types.len())]
+            types[rng.below(types.len() as u64) as usize]
         } else {
             SpeechGood
         };
-        dec.decode(t, mode(rng.below(16)), &bits, &mut pcm);
+        dec.decode(t, mode(rng.below(16) as usize), &bits, &mut pcm);
     }
     dec.reset();
     // Y: NO_DATA first (the previous mode is used), then an encoder's frames as a stream

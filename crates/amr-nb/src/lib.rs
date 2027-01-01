@@ -1,5 +1,8 @@
-//! Pure-Rust, bit-exact AMR-NB (3GPP TS 26.073) speech codec: encoder, decoder, DTX with
-//! VAD option 1 or 2, and RFC 4867 packing (`.amr` files and RTP payloads).
+//! AMR-NB speech codec in pure Rust (Adaptive Multi-Rate narrowband, `.amr`): encoder and decoder,
+//! DTX, RFC 4867 files and RTP; bit-exact with 3GPP TS 26.073; `no_std`.
+//!
+//! **Which crate:** `amr-nb` for 8 kHz AMR (`.amr`, magic `#!AMR\n`, MP4 sample entry `samr`),
+//! `amr-wb` for 16 kHz AMR-WB (`.awb`, magic `#!AMR-WB\n`, `sawb`). Their APIs are alike.
 //!
 //! Bit-exact on the official 3GPP TS 26.074 test vectors (linear, A-law, µ-law, bit and
 //! frame synchronisation) and differentially tested against the TS 26.073 reference C. Ported
@@ -7,7 +10,8 @@
 //!
 //! Audio is 8 kHz, 16-bit mono PCM in frames of 160 samples (20 ms). The [`Encoder`] turns a
 //! frame into an [`rfc4867::Frame`] (frame type, mode and serial bits); the [`Decoder`] turns
-//! one back into PCM; [`rfc4867`] converts frames to and from bytes.
+//! one back into PCM; [`rfc4867`] converts frames to and from bytes. Audio at another rate must be
+//! resampled to [`SAMPLE_RATE`] first (e.g. crate `sample-rate`), stereo mixed to mono.
 //!
 //! `no_std` (with `alloc`) without the default feature `std`, which adds the run-time AVX2
 //! detection on x86-64; the output is the same.
@@ -30,9 +34,14 @@
 //! let mut dec = Decoder::new();
 //! let mut out = Vec::new();
 //! for frame in rfc4867::read_storage(&file)? {
-//!     let f = frame?;
+//!     // A damaged frame is concealed like a lost one (`?` would lose the audio before it) and
+//!     // reported: reading goes on at the next frames that fit.
+//!     let frame = frame.unwrap_or_else(|e| {
+//!         eprintln!("{e}");
+//!         rfc4867::Frame::no_data()
+//!     });
 //!     let mut samples = [0i16; L_FRAME];
-//!     dec.decode_frame(&f, &mut samples);
+//!     dec.decode_frame(&frame, &mut samples);
 //!     out.extend_from_slice(&samples);
 //! }
 //! assert_eq!(out.len(), pcm.len());
@@ -68,7 +77,7 @@ mod tables;
 
 pub mod rfc4867;
 
-pub use cnst::{L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType, SID_BITS};
+pub use cnst::{L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType, SAMPLE_RATE, SID_BITS};
 pub use decoder::Decoder;
 pub use encoder::{Dtx, Encoder};
 

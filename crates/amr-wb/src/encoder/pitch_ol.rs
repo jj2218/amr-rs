@@ -158,7 +158,7 @@ fn dot(x: &[i16], y: &[i16]) -> i32 {
 pub(crate) fn med_olag(prev_ol_lag: i16, old_ol_lag: &mut [i16; 5]) -> i16 {
     old_ol_lag.copy_within(0..4, 1);
     old_ol_lag[0] = prev_ol_lag;
-    median5(old_ol_lag, 2)
+    median5(old_ol_lag)
 }
 
 #[cfg(all(test, oracle))]
@@ -167,7 +167,6 @@ mod vs_ref {
     use super::*;
     use crate::encoder::filters::vs_ref::signal;
     use crate::testutil::Rng;
-    use ref26173_sys::with_ref;
 
     use ref26173_sys::{refwb_Med_olag, refwb_Pitch_med_ol, refwb_scale_mem_Hp_wsp};
 
@@ -198,26 +197,24 @@ mod vs_ref {
                 let exp = (r.u64() % 7) as i16 - 3;
                 scale_mem_hp_wsp(&mut mem, exp);
                 let m = med_olag(t, &mut lags);
-                with_ref(|| {
-                    // SAFETY: wsp has 115 samples of history; the memories their sizes.
-                    unsafe {
-                        let tc = refwb_Pitch_med_ol(
-                            w.as_mut_ptr().add(115),
-                            17,
-                            115,
-                            l_frame as i16,
-                            l_0,
-                            &mut gc,
-                            memc.as_mut_ptr(),
-                            oldc.as_mut_ptr(),
-                            flg,
-                        );
-                        assert_eq!((t, g), (tc, gc), "Pitch_med_ol {seq} {call}");
-                        refwb_scale_mem_Hp_wsp(memc.as_mut_ptr(), exp);
-                        assert_eq!((mem, old), (memc, oldc), "Hp_wsp memories {seq} {call}");
-                        assert_eq!(m, refwb_Med_olag(tc, lagsc.as_mut_ptr()), "Med_olag");
-                    }
-                });
+                // SAFETY: wsp has 115 samples of history; the memories their sizes.
+                unsafe {
+                    let tc = refwb_Pitch_med_ol(
+                        w.as_mut_ptr().add(115),
+                        17,
+                        115,
+                        l_frame as i16,
+                        l_0,
+                        &mut gc,
+                        memc.as_mut_ptr(),
+                        oldc.as_mut_ptr(),
+                        flg,
+                    );
+                    assert_eq!((t, g), (tc, gc), "Pitch_med_ol {seq} {call}");
+                    refwb_scale_mem_Hp_wsp(memc.as_mut_ptr(), exp);
+                    assert_eq!((mem, old), (memc, oldc), "Hp_wsp memories {seq} {call}");
+                    assert_eq!(m, refwb_Med_olag(tc, lagsc.as_mut_ptr()), "Med_olag");
+                }
             }
         }
     }

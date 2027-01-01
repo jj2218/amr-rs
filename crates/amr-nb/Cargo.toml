@@ -1,9 +1,9 @@
 [package]
 name = "amr-nb"
-version = "0.2.7"
-description = "Pure-Rust, bit-exact AMR-NB (3GPP TS 26.073) speech codec: encoder, decoder, DTX, RFC 4867 packing"
-keywords = ["amr", "amr-nb", "speech", "codec", "3gpp"]
-categories = ["multimedia::audio", "multimedia::encoding", "encoding", "no-std"]
+version = "0.2.8"
+description = "AMR-NB speech codec in pure Rust (Adaptive Multi-Rate narrowband, .amr): encoder and decoder, DTX, RFC 4867 files and RTP; bit-exact with 3GPP TS 26.073; no_std"
+keywords = ["amr", "speech-codec", "voip-codec", "voip", "3gpp"]
+categories = ["multimedia::audio", "multimedia::encoding", "no-std"]
 readme = "README.md"
 # the oracle tests (C dev-dependencies, 3GPP vectors) stay home; robust.rs and reset.rs ship
 exclude = ["tests/conformance.rs", "tests/vs_ref.rs", "tests/common/", "benches/"]

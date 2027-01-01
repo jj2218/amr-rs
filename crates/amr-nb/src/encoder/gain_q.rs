@@ -9,9 +9,8 @@
 use super::layout::{Soa, cols, first_min, soa};
 use super::pitch_cl::q_gain_pitch;
 use crate::basic_op::{
-    Flag, MAX_32, abs_s, add, div_s, l_add, l_extract, l_mac, l_mac_dot, l_mac_energy, l_mult,
-    l_shl, l_shr, l_sub, mac_32, mac_32_16, mpy_32_16, mult, negate, norm_l, round, shl, shr,
-    shr_r, sub,
+    MAX_32, abs_s, add, div_s, energy, l_add, l_extract, l_mac, l_mac_dot, l_mult, l_shl, l_shr,
+    l_sub, mac_32, mac_32_16, mpy_32_16, mult, negate, norm_l, round, shl, shr, shr_r, sub,
 };
 use crate::cnst::{CodecMode, L_SUBFR};
 use crate::gains::{GcPredState, gc_pred, gc_pred_update, gmed_n};
@@ -63,35 +62,16 @@ pub(super) fn calc_unfilt_energies(
     gain_pit: i16,
     frac_en: &mut [i16; 4],
     exp_en: &mut [i16; 4],
-    ov: &mut Flag,
 ) -> i16 {
     let (res, exc, code) = (&res[..L_SUBFR], &exc[..L_SUBFR], &code[..L_SUBFR]);
     // The C's saturating L_mac chains (opencore wraps: wrong for full-scale res/exc).
-    let s1 = l_mac_energy(res, ov);
-    let s2 = l_mac_energy(exc, ov);
-    let s3 = l_mac_dot(0, exc, code, ov);
-    // The LTP residual t = sub(res, round(L_shl(L_mult(exc, gain_pit), 1))) per sample as
-    // selects (vectorises; L_shl never flags, the others do).
-    let mut sat = false;
-    let t: [i16; L_SUBFR] = core::array::from_fn(|i| {
-        let p = exc[i] as i32 * gain_pit as i32;
-        let l = if p == 0x4000_0000 { MAX_32 } else { p << 1 };
-        let x = if (l << 1) >> 1 != l {
-            (l >> 31) ^ MAX_32
-        } else {
-            l << 1
-        };
-        let r = if x > 0x7fff_7fff {
-            32767
-        } else {
-            x.wrapping_add(0x8000) >> 16
-        };
-        let d = res[i] as i32 - r;
-        sat |= (p == 0x4000_0000) | (x > 0x7fff_7fff) | !(-32768..=32767).contains(&d);
-        d.clamp(-32768, 32767) as i16
-    });
-    *ov |= sat;
-    let s4 = l_mac_energy(&t, ov);
+    let s1 = energy(0, res);
+    let s2 = energy(0, exc);
+    let s3 = l_mac_dot(0, exc, code);
+    // The LTP residual, per sample (vectorises).
+    let t: [i16; L_SUBFR] =
+        core::array::from_fn(|i| sub(res[i], round(l_shl(l_mult(exc[i], gain_pit), 1))));
+    let s4 = energy(0, &t);
     if s1 < 400 {
         frac_en[0] = 0;
         exp_en[0] = -15;
@@ -112,13 +92,13 @@ pub(super) fn calc_unfilt_energies(
     frac_en[3] = ltp_res_en;
     exp_en[3] = exp;
     if ltp_res_en > 0 && frac_en[0] != 0 {
-        let pred_gain = div_s(shr(frac_en[0], 1, ov), ltp_res_en);
-        exp = sub(exp, exp_en[0], ov);
+        let pred_gain = div_s(shr(frac_en[0], 1), ltp_res_en);
+        exp = sub(exp, exp_en[0]);
         let mut l_temp = (pred_gain as i32) << 16;
         l_temp = l_shr(l_temp, exp.wrapping_add(3));
         let (ltpg_exp, ltpg_frac) = log2(l_temp);
-        let l_temp = crate::basic_op::l_comp(ltpg_exp.wrapping_sub(27), ltpg_frac, ov);
-        round(l_shl(l_temp, 13), ov)
+        let l_temp = crate::basic_op::l_comp(ltpg_exp.wrapping_sub(27), ltpg_frac);
+        round(l_shl(l_temp, 13))
     } else {
         0
     }
@@ -138,12 +118,11 @@ pub(super) fn calc_filt_energies(
     exp_coeff: &mut [i16; 5],
     cod_gain_frac: &mut i16,
     cod_gain_exp: &mut i16,
-    ov: &mut Flag,
 ) {
     frac_coeff[0] = g_coeff[0];
     exp_coeff[0] = g_coeff[1];
     frac_coeff[1] = negate(g_coeff[2]);
-    exp_coeff[1] = add(g_coeff[3], 1, ov);
+    exp_coeff[1] = add(g_coeff[3], 1);
     let special = matches!(mode, CodecMode::MR795 | CodecMode::MR475);
     let init = if special { 0 } else { 1 };
     let (xn, xn2, y1) = (&xn[..L_SUBFR], &xn2[..L_SUBFR], &y1[..L_SUBFR]);
@@ -154,10 +133,10 @@ pub(super) fn calc_filt_energies(
     let s1 = scaled_y2.iter().fold(init, |s: i32, &t| {
         s.wrapping_add((t as i32 * t as i32) << 1)
     });
-    let mut chain = |v: &[i16]| {
+    let chain = |v: &[i16]| {
         v.iter()
             .zip(&scaled_y2)
-            .fold(init, |s, (&x, &t)| l_mac(s, x, t, ov))
+            .fold(init, |s, (&x, &t)| l_mac(s, x, t))
     };
     let (s2, s3) = (chain(xn), chain(y1));
     let exp = norm_l(s1);
@@ -174,7 +153,7 @@ pub(super) fn calc_filt_energies(
         let s1 = xn2
             .iter()
             .zip(&scaled_y2)
-            .fold(0, |s, (&x, &t)| l_mac(s, x, t, ov));
+            .fold(0, |s, (&x, &t)| l_mac(s, x, t));
         let exp = norm_l(s1);
         let frac = (l_shl(s1, exp) >> 16) as i16;
         let exp = 6 - exp;
@@ -182,7 +161,7 @@ pub(super) fn calc_filt_energies(
             *cod_gain_frac = 0;
             *cod_gain_exp = 0;
         } else {
-            *cod_gain_frac = div_s(shr(frac, 1, ov), frac_coeff[2]);
+            *cod_gain_frac = div_s(shr(frac, 1), frac_coeff[2]);
             *cod_gain_exp = exp.wrapping_sub(exp_coeff[2]).wrapping_sub(14);
         }
     }
@@ -192,12 +171,8 @@ pub(super) fn calc_filt_energies(
 /// over x² (terms >= 0, so it is min(2 sum, MAX_32)). opencore drops the doubling, which only
 /// shifts the exponent (MR475 uses exponent differences) but saturates at 2^31 instead of
 /// 2^30 and wraps beyond: wrong on full-scale input.
-pub(super) fn calc_target_energy(xn: &[i16], ov: &mut Flag) -> (i16, i16) {
-    let sum: i64 = xn[..L_SUBFR].iter().map(|&x| 2 * x as i64 * x as i64).sum();
-    if sum > MAX_32 as i64 {
-        *ov = true;
-    }
-    let s = sum.min(MAX_32 as i64) as i32;
+pub(super) fn calc_target_energy(xn: &[i16]) -> (i16, i16) {
+    let s = energy(0, &xn[..L_SUBFR]);
     let exp = norm_l(s);
     (16 - exp, (l_shl(s, exp) >> 16) as i16)
 }
@@ -205,20 +180,19 @@ pub(super) fn calc_target_energy(xn: &[i16], ov: &mut Flag) -> (i16, i16) {
 /// `G_code`: innovative codebook gain (MR122). TS 26.073 `g_code.c` with its saturating basic
 /// operators (opencore's rewrite wraps: wrong gains on full-scale input). Once per subframe.
 pub(super) fn g_code(xn2: &[i16], y2: &[i16]) -> i16 {
-    let ov = &mut false;
     let scal: [i16; L_SUBFR] = core::array::from_fn(|i| y2[i] >> 1);
-    let s = l_mac_dot(1, &xn2[..L_SUBFR], &scal, ov); // the C's L_mac chain, exact
+    let s = l_mac_dot(1, &xn2[..L_SUBFR], &scal); // the C's L_mac chain, exact
     let exp_xy = norm_l(s);
     let xy = (l_shl(s, exp_xy) >> 16) as i16;
     if xy <= 0 {
         return 0;
     }
-    let s = l_mac_energy(&scal, ov);
+    let s = energy(0, &scal);
     let exp_yy = norm_l(s);
     let yy = (l_shl(s, exp_yy) >> 16) as i16;
     let gain = div_s(xy >> 1, yy);
     let i = exp_xy + 5 - exp_yy;
-    shl(shr(gain, i, ov), 1, ov)
+    shl(shr(gain, i), 1)
 }
 
 /// `q_gain_code`: scalar quantisation of the codebook gain (MR122, MR795 fallback).
@@ -229,15 +203,13 @@ pub(super) fn q_gain_code(
     gain: &mut i16,
     qua_ener_mr122: &mut i16,
     qua_ener: &mut i16,
-    ov: &mut Flag,
 ) -> i16 {
     let mr122 = mode == CodecMode::MR122;
     let g_q0 = if mr122 { *gain >> 1 } else { *gain };
-    let mut gcode0 = pow2(exp_gcode0, frac_gcode0, ov) as i16;
-    gcode0 = shl(gcode0, if mr122 { 4 } else { 5 }, ov);
+    let mut gcode0 = pow2(exp_gcode0, frac_gcode0) as i16;
+    gcode0 = shl(gcode0, if mr122 { 4 } else { 5 });
     // Saturating like TS 26.073 `q_gain_c.c` (opencore wraps).
-    let o = &mut false;
-    let mut err_of = |q: i16| -> i16 { abs_s(sub(g_q0, mult(gcode0, q, o), o)) };
+    let err_of = |q: i16| -> i16 { abs_s(sub(g_q0, mult(gcode0, q))) };
     let mut err_min = err_of(QUA_GAIN_CODE[0]);
     let mut index = 0usize;
     for i in 1..NB_QUA_CODE {
@@ -248,8 +220,8 @@ pub(super) fn q_gain_code(
         }
     }
     let p = &QUA_GAIN_CODE[3 * index..];
-    let temp = mult(gcode0, p[0], ov);
-    *gain = if mr122 { shl(temp, 1, ov) } else { temp };
+    let temp = mult(gcode0, p[0]);
+    *gain = if mr122 { shl(temp, 1) } else { temp };
     *qua_ener_mr122 = p[1];
     *qua_ener = p[2];
     index as i16
@@ -284,7 +256,6 @@ pub(super) fn qua_gain(
     gain_cod: &mut i16,
     qua_ener_mr122: &mut i16,
     qua_ener: &mut i16,
-    ov: &mut Flag,
 ) -> i16 {
     let (table, cols): (&[i16], [&[i16]; 2]) =
         if matches!(mode, CodecMode::MR102 | CodecMode::MR74 | CodecMode::MR67) {
@@ -292,29 +263,29 @@ pub(super) fn qua_gain(
         } else {
             (&TABLE_GAIN_LOWRATES, cols(&LOWRATES_SOA))
         };
-    let gcode0 = pow2(14, frac_gcode0, ov) as i16;
+    let gcode0 = pow2(14, frac_gcode0) as i16;
     let exp_code = exp_gcode0.wrapping_sub(11);
     let mut exp_max = [0i16; 5];
     exp_max[0] = exp_coeff[0].wrapping_sub(13);
     exp_max[1] = exp_coeff[1].wrapping_sub(14);
-    let temp = shl(exp_code, 1, ov).wrapping_add(15);
-    exp_max[2] = add(exp_coeff[2], temp, ov);
-    exp_max[3] = add(exp_coeff[3], exp_code, ov);
-    exp_max[4] = add(exp_coeff[4], exp_code.wrapping_add(1), ov);
+    let temp = shl(exp_code, 1).wrapping_add(15);
+    exp_max[2] = add(exp_coeff[2], temp);
+    exp_max[3] = add(exp_coeff[3], exp_code);
+    exp_max[4] = add(exp_coeff[4], exp_code.wrapping_add(1));
     let e_max = exp_max.iter().copied().max().unwrap().wrapping_add(1);
     let mut coeff = [0i16; 5];
     let mut coeff_lo = [0i16; 5];
     normalise_coeffs(frac_coeff, &exp_max, e_max, &mut coeff, &mut coeff_lo);
     let index = match qua_gain_exact(&cols, gcode0, &coeff, &coeff_lo, gp_limit) {
         Some(i) => i,
-        None => qua_gain_search(table, gcode0, &coeff, &coeff_lo, gp_limit, ov),
+        None => qua_gain_search(table, gcode0, &coeff, &coeff_lo, gp_limit),
     };
-    let p = &table[shl(index as i16, 2, ov) as usize..];
+    let p = &table[shl(index as i16, 2) as usize..];
     *gain_pit = p[0];
     let g_code = p[1];
     *qua_ener_mr122 = p[2];
     *qua_ener = p[3];
-    let l_tmp = l_mult(g_code, gcode0, ov);
+    let l_tmp = l_mult(g_code, gcode0);
     let l_tmp = l_shr(l_tmp, 10i16.wrapping_sub(exp_gcode0));
     *gain_cod = (l_tmp >> 16) as i16;
     index as i16
@@ -441,26 +412,25 @@ fn qua_gain_search(
     coeff: &[i16; 5],
     coeff_lo: &[i16; 5],
     gp_limit: i16,
-    ov: &mut Flag,
 ) -> usize {
     let mut dist_min = MAX_32;
     let mut index = 0usize;
     for (i, row) in table.as_chunks::<4>().0.iter().enumerate() {
         let g_pitch = row[0];
         if g_pitch <= gp_limit {
-            let g_code = mult(row[1], gcode0, ov);
-            let g2_pitch = mult(g_pitch, g_pitch, ov);
-            let g2_code = mult(g_code, g_code, ov);
-            let g_pit_cod = mult(g_code, g_pitch, ov);
-            let mut l_tmp = mpy_32_16(coeff[0], coeff_lo[0], g2_pitch, ov);
-            let t = mpy_32_16(coeff[1], coeff_lo[1], g_pitch, ov);
-            l_tmp = l_add(l_tmp, t, ov);
-            let t = mpy_32_16(coeff[2], coeff_lo[2], g2_code, ov);
-            l_tmp = l_add(l_tmp, t, ov);
-            let t = mpy_32_16(coeff[3], coeff_lo[3], g_code, ov);
-            l_tmp = l_add(l_tmp, t, ov);
-            let t = mpy_32_16(coeff[4], coeff_lo[4], g_pit_cod, ov);
-            l_tmp = l_add(l_tmp, t, ov);
+            let g_code = mult(row[1], gcode0);
+            let g2_pitch = mult(g_pitch, g_pitch);
+            let g2_code = mult(g_code, g_code);
+            let g_pit_cod = mult(g_code, g_pitch);
+            let mut l_tmp = mpy_32_16(coeff[0], coeff_lo[0], g2_pitch);
+            let t = mpy_32_16(coeff[1], coeff_lo[1], g_pitch);
+            l_tmp = l_add(l_tmp, t);
+            let t = mpy_32_16(coeff[2], coeff_lo[2], g2_code);
+            l_tmp = l_add(l_tmp, t);
+            let t = mpy_32_16(coeff[3], coeff_lo[3], g_code);
+            l_tmp = l_add(l_tmp, t);
+            let t = mpy_32_16(coeff[4], coeff_lo[4], g_pit_cod);
+            l_tmp = l_add(l_tmp, t);
             if l_tmp < dist_min {
                 dist_min = l_tmp;
                 index = i;
@@ -471,7 +441,7 @@ fn qua_gain_search(
 }
 
 /// `gain_adapt`: adaptive balance factor `alpha` for the MR795 codebook-gain search.
-pub(super) fn gain_adapt(st: &mut GainAdaptState, ltpg: i16, gain_cod: i16, ov: &mut Flag) -> i16 {
+pub(super) fn gain_adapt(st: &mut GainAdaptState, ltpg: i16, gain_cod: i16) -> i16 {
     let mut adapt = if ltpg <= 2721 {
         0
     } else if ltpg <= 5443 {
@@ -479,7 +449,7 @@ pub(super) fn gain_adapt(st: &mut GainAdaptState, ltpg: i16, gain_cod: i16, ov: 
     } else {
         2
     };
-    let tmp = shr_r(gain_cod, 1, ov);
+    let tmp = shr_r(gain_cod, 1);
     if tmp > st.prev_gc && gain_cod > 200 {
         st.onset = 8;
     } else if st.onset != 0 {
@@ -496,14 +466,14 @@ pub(super) fn gain_adapt(st: &mut GainAdaptState, ltpg: i16, gain_cod: i16, ov: 
         } else if filt < 0 {
             16384
         } else {
-            let f = shl(filt, 2, ov);
-            16384 - mult(24660, f, ov)
+            let f = shl(filt, 2);
+            16384 - mult(24660, f)
         }
     } else {
         0
     };
     if st.prev_alpha == 0 {
-        result = shr(result, 1, ov);
+        result = shr(result, 1);
     }
     st.prev_alpha = result;
     st.prev_gc = gain_cod;
@@ -523,36 +493,33 @@ pub(super) fn mr795_gain_code_quant3(
     exp_coeff: &[i16; 5],
     qua_ener_mr122: &mut i16,
     qua_ener: &mut i16,
-    ov: &mut Flag,
 ) -> (i16, i16, i16, i16) {
     let exp_code = exp_gcode0.wrapping_sub(10);
     let mut exp_max = [0i16; 5];
     exp_max[0] = exp_coeff[0].wrapping_sub(13);
     exp_max[1] = exp_coeff[1].wrapping_sub(14);
-    exp_max[2] = exp_coeff[2]
-        .wrapping_add(shl(exp_code, 1, ov))
-        .wrapping_add(15);
+    exp_max[2] = exp_coeff[2].wrapping_add(shl(exp_code, 1)).wrapping_add(15);
     exp_max[3] = exp_coeff[3].wrapping_add(exp_code);
     exp_max[4] = exp_coeff[4].wrapping_add(exp_code.wrapping_add(1));
-    let e_max = add(exp_max.iter().copied().max().unwrap(), 1, ov);
+    let e_max = add(exp_max.iter().copied().max().unwrap(), 1);
     let mut coeff = [0i16; 5];
     let mut coeff_lo = [0i16; 5];
     normalise_coeffs(frac_coeff, &exp_max, e_max, &mut coeff, &mut coeff_lo);
     let mut l_tmp0 = [0i32; 3];
     for (j, &g_pitch) in g_pitch_cand.iter().enumerate() {
-        let g2_pitch = mult(g_pitch, g_pitch, ov);
-        let l = mpy_32_16(coeff[0], coeff_lo[0], g2_pitch, ov);
-        l_tmp0[j] = mac_32_16(l, coeff[1], coeff_lo[1], g_pitch, ov);
+        let g2_pitch = mult(g_pitch, g_pitch);
+        let l = mpy_32_16(coeff[0], coeff_lo[0], g2_pitch);
+        l_tmp0[j] = mac_32_16(l, coeff[1], coeff_lo[1], g_pitch);
     }
     let k = match mr795_search(&coeff, &coeff_lo, &l_tmp0, gcode0, g_pitch_cand) {
         Some(k) => k,
-        None => mr795_search_c(&coeff, &coeff_lo, &l_tmp0, gcode0, g_pitch_cand, ov),
+        None => mr795_search_c(&coeff, &coeff_lo, &l_tmp0, gcode0, g_pitch_cand),
     };
     let (pit_ind, cod_ind) = (k / NB_QUA_CODE, k % NB_QUA_CODE);
     let p = &QUA_GAIN_CODE[3 * cod_ind..];
     *qua_ener_mr122 = p[1];
     *qua_ener = p[2];
-    let l_tmp = l_mult(p[0], gcode0, ov);
+    let l_tmp = l_mult(p[0], gcode0);
     let l_tmp = l_shr(l_tmp, 9i16.wrapping_sub(exp_gcode0));
     (
         (g_pitch_cand[pit_ind]),
@@ -652,19 +619,18 @@ pub(crate) fn mr795_search_c(
     l_tmp0: &[i32; 3],
     gcode0: i16,
     g_pitch_cand: &[i16; 3],
-    ov: &mut Flag,
 ) -> usize {
     let mut dist_min = MAX_32;
     let mut k = 0usize;
     for j in 0..3 {
         let g_pitch = g_pitch_cand[j];
         for i in 0..NB_QUA_CODE {
-            let g_code = mult(QUA_GAIN_CODE[3 * i], gcode0, ov);
-            let (g2_code_h, g2_code_l) = l_extract(l_mult(g_code, g_code, ov));
-            let (g_pit_cod_h, g_pit_cod_l) = l_extract(l_mult(g_code, g_pitch, ov));
-            let mut l_tmp = mac_32(l_tmp0[j], coeff[2], coeff_lo[2], g2_code_h, g2_code_l, ov);
-            l_tmp = mac_32_16(l_tmp, coeff[3], coeff_lo[3], g_code, ov);
-            l_tmp = mac_32(l_tmp, coeff[4], coeff_lo[4], g_pit_cod_h, g_pit_cod_l, ov);
+            let g_code = mult(QUA_GAIN_CODE[3 * i], gcode0);
+            let (g2_code_h, g2_code_l) = l_extract(l_mult(g_code, g_code));
+            let (g_pit_cod_h, g_pit_cod_l) = l_extract(l_mult(g_code, g_pitch));
+            let mut l_tmp = mac_32(l_tmp0[j], coeff[2], coeff_lo[2], g2_code_h, g2_code_l);
+            l_tmp = mac_32_16(l_tmp, coeff[3], coeff_lo[3], g_code);
+            l_tmp = mac_32(l_tmp, coeff[4], coeff_lo[4], g_pit_cod_h, g_pit_cod_l);
             if l_tmp < dist_min {
                 dist_min = l_tmp;
                 k = NB_QUA_CODE * j + i;
@@ -687,32 +653,31 @@ pub(super) fn mr795_gain_code_quant_mod(
     gain_cod: &mut i16,
     qua_ener_mr122: &mut i16,
     qua_ener: &mut i16,
-    ov: &mut Flag,
 ) -> i16 {
     let mut coeff = [0i16; 5];
     let mut coeff_lo = [0i16; 5];
     let mut exp_coeff = [0i16; 5];
-    let gain_code = shl(*gain_cod, 10i16.wrapping_sub(exp_gcode0), ov);
-    let g2_pitch = mult(gain_pit, gain_pit, ov);
-    let one_alpha = add(32767i16.wrapping_sub(alpha), 1, ov);
-    let mut l_t1 = l_mult(alpha, frac_en[1], ov);
+    let gain_code = shl(*gain_cod, 10i16.wrapping_sub(exp_gcode0));
+    let g2_pitch = mult(gain_pit, gain_pit);
+    let one_alpha = add(32767i16.wrapping_sub(alpha), 1);
+    let mut l_t1 = l_mult(alpha, frac_en[1]);
     l_t1 = l_shl(l_t1, 1);
     let tmp = (l_t1 >> 16) as i16;
-    l_t1 = l_mult(tmp, g2_pitch, ov);
+    l_t1 = l_mult(tmp, g2_pitch);
     exp_coeff[1] = exp_en[1].wrapping_sub(15);
-    let t = l_mult(alpha, frac_en[2], ov);
+    let t = l_mult(alpha, frac_en[2]);
     let tmp = (l_shl(t, 1) >> 16) as i16;
-    coeff[2] = mult(tmp, gain_pit, ov);
+    coeff[2] = mult(tmp, gain_pit);
     let exp = exp_gcode0.wrapping_sub(10);
-    exp_coeff[2] = add(exp_en[2], exp, ov);
-    let t = l_mult(alpha, frac_en[3], ov);
+    exp_coeff[2] = add(exp_en[2], exp);
+    let t = l_mult(alpha, frac_en[3]);
     coeff[3] = (l_shl(t, 1) >> 16) as i16;
-    let exp = shl(exp_gcode0, 1, ov).wrapping_sub(7);
-    exp_coeff[3] = add(exp_en[3], exp, ov);
-    coeff[4] = mult(one_alpha, frac_en[3], ov);
-    exp_coeff[4] = add(exp_coeff[3], 1, ov);
-    let l_tmp = l_mult(alpha, frac_en[0], ov);
-    let (mut l_t0, exp) = sqrt_l_exp(l_tmp, ov);
+    let exp = shl(exp_gcode0, 1).wrapping_sub(7);
+    exp_coeff[3] = add(exp_en[3], exp);
+    coeff[4] = mult(one_alpha, frac_en[3]);
+    exp_coeff[4] = add(exp_coeff[3], 1);
+    let l_tmp = l_mult(alpha, frac_en[0]);
+    let (mut l_t0, exp) = sqrt_l_exp(l_tmp);
     let exp = exp.wrapping_add(47);
     exp_coeff[0] = exp_en[0].wrapping_sub(exp);
     let mut e_max = exp_coeff[0].wrapping_add(31);
@@ -728,31 +693,31 @@ pub(super) fn mr795_gain_code_quant_mod(
     }
     let exp = e_max.wrapping_sub(31);
     let tmp = exp.wrapping_sub(exp_coeff[0]);
-    let s = shr(tmp, 1, ov);
+    let s = shr(tmp, 1);
     l_t0 = l_shr(l_t0, s);
     if (tmp & 1) != 0 {
         (coeff[0], coeff_lo[0]) = l_extract(l_t0);
-        l_t0 = mpy_32_16(coeff[0], coeff_lo[0], 23170, ov);
+        l_t0 = mpy_32_16(coeff[0], coeff_lo[0], 23170);
     }
     let mut dist_min = MAX_32;
     let mut index = 0usize;
     for i in 0..NB_QUA_CODE {
-        let g_code = mult(QUA_GAIN_CODE[3 * i], gcode0, ov);
+        let g_code = mult(QUA_GAIN_CODE[3 * i], gcode0);
         if g_code >= gain_code {
             break;
         }
-        let (g2_code_h, g2_code_l) = l_extract(l_mult(g_code, g_code, ov));
-        let tmp = sub(g_code, gain_cod_unq, ov);
-        let (d2_code_h, d2_code_l) = l_extract(l_mult(tmp, tmp, ov));
-        let mut l_tmp = mac_32_16(l_t1, coeff[2], coeff_lo[2], g_code, ov);
-        l_tmp = mac_32(l_tmp, coeff[3], coeff_lo[3], g2_code_h, g2_code_l, ov);
-        let (sq, exp) = sqrt_l_exp(l_tmp, ov);
-        let s = shr(exp, 1, ov);
+        let (g2_code_h, g2_code_l) = l_extract(l_mult(g_code, g_code));
+        let tmp = sub(g_code, gain_cod_unq);
+        let (d2_code_h, d2_code_l) = l_extract(l_mult(tmp, tmp));
+        let mut l_tmp = mac_32_16(l_t1, coeff[2], coeff_lo[2], g_code);
+        l_tmp = mac_32(l_tmp, coeff[3], coeff_lo[3], g2_code_h, g2_code_l);
+        let (sq, exp) = sqrt_l_exp(l_tmp);
+        let s = shr(exp, 1);
         l_tmp = l_shr(sq, s);
-        let d = l_sub(l_tmp, l_t0, ov);
-        let tmp = round(d, ov);
-        l_tmp = l_mult(tmp, tmp, ov);
-        l_tmp = mac_32(l_tmp, coeff[4], coeff_lo[4], d2_code_h, d2_code_l, ov);
+        let d = l_sub(l_tmp, l_t0);
+        let tmp = round(d);
+        l_tmp = l_mult(tmp, tmp);
+        l_tmp = mac_32(l_tmp, coeff[4], coeff_lo[4], d2_code_h, d2_code_l);
         if l_tmp < dist_min {
             dist_min = l_tmp;
             index = i;
@@ -761,7 +726,7 @@ pub(super) fn mr795_gain_code_quant_mod(
     let p = &QUA_GAIN_CODE[3 * index..];
     *qua_ener_mr122 = p[1];
     *qua_ener = p[2];
-    let l_tmp = l_mult(p[0], gcode0, ov);
+    let l_tmp = l_mult(p[0], gcode0);
     let l_tmp = l_shr(l_tmp, 9i16.wrapping_sub(exp_gcode0));
     *gain_cod = (l_tmp >> 16) as i16;
     index as i16
@@ -790,7 +755,6 @@ pub(super) fn mr795_gain_quant(
     qua_ener: &mut i16,
     ana: &mut [i16],
     ana_pos: &mut usize,
-    ov: &mut Flag,
 ) {
     let mut frac_en = [0i16; 4];
     let mut exp_en = [0i16; 4];
@@ -801,9 +765,8 @@ pub(super) fn mr795_gain_quant(
         gp_limit,
         gain_pit,
         Some((&mut cand, &mut cind)),
-        ov,
     );
-    let gcode0 = pow2(14, frac_gcode0, ov) as i16;
+    let gcode0 = pow2(14, frac_gcode0) as i16;
     let (gp, gain_pit_index, gc, mut gain_cod_index) = mr795_gain_code_quant3(
         exp_gcode0,
         gcode0,
@@ -813,17 +776,16 @@ pub(super) fn mr795_gain_quant(
         exp_coeff,
         qua_ener_mr122,
         qua_ener,
-        ov,
     );
     *gain_pit = gp;
     *gain_cod = gc;
-    let ltpg = calc_unfilt_energies(res, exc, code, *gain_pit, &mut frac_en, &mut exp_en, ov);
-    let alpha = gain_adapt(adapt_st, ltpg, *gain_cod, ov);
+    let ltpg = calc_unfilt_energies(res, exc, code, *gain_pit, &mut frac_en, &mut exp_en);
+    let alpha = gain_adapt(adapt_st, ltpg, *gain_cod);
     if frac_en[0] != 0 && alpha > 0 {
         frac_en[3] = frac_code_en;
         exp_en[3] = exp_code_en;
-        let exp = sub(cod_gain_exp, exp_gcode0, ov).wrapping_add(10);
-        let gain_cod_unq = shl(cod_gain_frac, exp, ov);
+        let exp = sub(cod_gain_exp, exp_gcode0).wrapping_add(10);
+        let gain_cod_unq = shl(cod_gain_frac, exp);
         gain_cod_index = mr795_gain_code_quant_mod(
             *gain_pit,
             exp_gcode0,
@@ -835,7 +797,6 @@ pub(super) fn mr795_gain_quant(
             gain_cod,
             qua_ener_mr122,
             qua_ener,
-            ov,
         );
     }
     ana[*ana_pos] = gain_pit_index;
@@ -851,7 +812,6 @@ pub(super) fn mr475_quant_store_results(
     exp_gcode0: i16,
     gain_pit: &mut i16,
     gain_cod: &mut i16,
-    ov: &mut Flag,
 ) {
     *gain_pit = p[0];
     let g_code = p[1];
@@ -860,9 +820,9 @@ pub(super) fn mr475_quant_store_results(
     *gain_cod = (l_tmp >> 16) as i16;
     let (exp, frac) = log2(g_code as i32);
     let exp = exp.wrapping_sub(12);
-    let tmp = shr_r(frac, 5, ov);
+    let tmp = shr_r(frac, 5);
     let qua_ener_mr122 = tmp.wrapping_add(((exp as i32) << 10) as i16);
-    let l_tmp = mpy_32_16(exp, frac, 24660, ov).wrapping_shl(13);
+    let l_tmp = mpy_32_16(exp, frac, 24660).wrapping_shl(13);
     let qua_ener = (l_tmp.wrapping_add(0x8000) >> 16) as i16;
     gc_pred_update(pred_st, qua_ener_mr122, qua_ener);
 }
@@ -874,14 +834,13 @@ pub(super) fn mr475_update_unq_pred(
     frac_gcode0: i16,
     mut cod_gain_exp: i16,
     mut cod_gain_frac: i16,
-    ov: &mut Flag,
 ) {
     let (qua_ener, qua_ener_mr122);
     if cod_gain_frac <= 0 {
         qua_ener = MIN_QUA_ENER;
         qua_ener_mr122 = MIN_QUA_ENER_MR122;
     } else {
-        let frac_gcode0 = pow2(14, frac_gcode0, ov) as i16;
+        let frac_gcode0 = pow2(14, frac_gcode0) as i16;
         if cod_gain_frac >= frac_gcode0 {
             cod_gain_frac >>= 1;
             cod_gain_exp = cod_gain_exp.wrapping_add(1);
@@ -890,14 +849,14 @@ pub(super) fn mr475_update_unq_pred(
         let tmp = cod_gain_exp.wrapping_sub(exp_gcode0).wrapping_sub(1);
         let (exp, frac) = log2(frac as i32);
         let exp = exp.wrapping_add(tmp);
-        let q = add(shr_r(frac, 5, ov), shl(exp, 10, ov), ov);
+        let q = add(shr_r(frac, 5), shl(exp, 10));
         if q > MAX_QUA_ENER_MR122 {
             qua_ener = MAX_QUA_ENER;
             qua_ener_mr122 = MAX_QUA_ENER_MR122;
         } else {
-            let l_tmp = mpy_32_16(exp, frac, 24660, ov);
+            let l_tmp = mpy_32_16(exp, frac, 24660);
             let l_tmp = l_shl(l_tmp, 13);
-            qua_ener = round(l_tmp, ov);
+            qua_ener = round(l_tmp);
             qua_ener_mr122 = q;
         }
     }
@@ -1045,30 +1004,29 @@ fn mr475_search_exact(
     coeff_lo: &[i16; 10],
     gcode0: &[i16; 2],
     gp_limit: i16,
-    ov: &mut Flag,
 ) -> usize {
     let (mut dist_min, mut index) = (MAX_32, 0usize);
     for (i, row) in TABLE_GAIN_MR475.as_chunks::<4>().0.iter().enumerate() {
-        let terms = |sf: usize, ov: &mut Flag| -> [i16; 5] {
+        let terms = |sf: usize| -> [i16; 5] {
             let g_pitch = row[2 * sf];
-            let g_code = mult(row[2 * sf + 1], gcode0[sf], ov);
+            let g_code = mult(row[2 * sf + 1], gcode0[sf]);
             [
-                mult(g_pitch, g_pitch, ov),
+                mult(g_pitch, g_pitch),
                 g_pitch,
-                mult(g_code, g_code, ov),
+                mult(g_code, g_code),
                 g_code,
-                mult(g_code, g_pitch, ov),
+                mult(g_code, g_pitch),
             ]
         };
-        let n0 = terms(0, ov);
-        let mut l_tmp = mpy_32_16(coeff[0], coeff_lo[0], n0[0], ov);
+        let n0 = terms(0);
+        let mut l_tmp = mpy_32_16(coeff[0], coeff_lo[0], n0[0]);
         for k in 1..5 {
-            l_tmp = mac_32_16(l_tmp, coeff[k], coeff_lo[k], n0[k], ov);
+            l_tmp = mac_32_16(l_tmp, coeff[k], coeff_lo[k], n0[k]);
         }
         if row[0] <= gp_limit && row[2] <= gp_limit {
-            let n1 = terms(1, ov);
+            let n1 = terms(1);
             for k in 0..5 {
-                l_tmp = mac_32_16(l_tmp, coeff[5 + k], coeff_lo[5 + k], n1[k], ov);
+                l_tmp = mac_32_16(l_tmp, coeff[5 + k], coeff_lo[5 + k], n1[k]);
             }
             if l_tmp < dist_min {
                 dist_min = l_tmp;
@@ -1101,10 +1059,9 @@ pub(super) fn mr475_gain_quant(
     sf0_gain_cod: &mut i16,
     sf1_gain_pit: &mut i16,
     sf1_gain_cod: &mut i16,
-    ov: &mut Flag,
 ) -> i16 {
-    let sf0_gcode0 = pow2(14, sf0_frac_gcode0, ov) as i16;
-    let sf1_gcode0 = pow2(14, sf1_frac_gcode0, ov) as i16;
+    let sf0_gcode0 = pow2(14, sf0_frac_gcode0) as i16;
+    let sf1_gcode0 = pow2(14, sf1_frac_gcode0) as i16;
     let mut exp_max = [0i16; 10];
     let e = sf0_exp_gcode0.wrapping_sub(11);
     exp_max[0] = sf0_exp_coeff[0].wrapping_sub(13);
@@ -1126,11 +1083,11 @@ pub(super) fn mr475_gain_quant(
         sf0_frac_target_en = ((sf0_frac_target_en as i32) >> ((-(e as i32)) as u32).min(31)) as i16;
     }
     let mut e = 0i16;
-    let tmp = shr_r(sf1_frac_target_en, 1, ov);
+    let tmp = shr_r(sf1_frac_target_en, 1);
     if tmp > sf0_frac_target_en {
         e = 1;
     } else {
-        let tmp = add(sf0_frac_target_en, 3, ov) >> 2; // saturates (opencore's doesn't)
+        let tmp = add(sf0_frac_target_en, 3) >> 2; // saturates (opencore's doesn't)
         if tmp > sf1_frac_target_en {
             e = -1;
         }
@@ -1159,7 +1116,7 @@ pub(super) fn mr475_gain_quant(
     }
     let gcode0 = [sf0_gcode0, sf1_gcode0];
     let index = mr475_search(&coeff, &coeff_lo, &gcode0, gp_limit)
-        .unwrap_or_else(|| mr475_search_exact(&coeff, &coeff_lo, &gcode0, gp_limit, ov));
+        .unwrap_or_else(|| mr475_search_exact(&coeff, &coeff_lo, &gcode0, gp_limit));
     let tmp = index << 2;
     mr475_quant_store_results(
         pred_st,
@@ -1168,11 +1125,10 @@ pub(super) fn mr475_gain_quant(
         sf0_exp_gcode0,
         sf0_gain_pit,
         sf0_gain_cod,
-        ov,
     );
     let (sf1_exp_gcode0, sf1_frac_gcode0, _, _) =
-        gc_pred(pred_st, CodecMode::MR475, sf1_code_nosharp, ov);
-    let sf1_gcode0 = pow2(14, sf1_frac_gcode0, ov) as i16;
+        gc_pred(pred_st, CodecMode::MR475, sf1_code_nosharp);
+    let sf1_gcode0 = pow2(14, sf1_frac_gcode0) as i16;
     mr475_quant_store_results(
         pred_st,
         &TABLE_GAIN_MR475[tmp + 2..],
@@ -1180,7 +1136,6 @@ pub(super) fn mr475_gain_quant(
         sf1_exp_gcode0,
         sf1_gain_pit,
         sf1_gain_cod,
-        ov,
     );
     index as i16
 }
@@ -1212,7 +1167,6 @@ pub(crate) fn gain_quant(
     gains: &mut Gains,
     ana: &mut [i16],
     ana_pos: &mut usize,
-    ov: &mut Flag,
 ) {
     let mut frac_coeff = [0i16; 5];
     let mut exp_coeff = [0i16; 5];
@@ -1222,7 +1176,7 @@ pub(crate) fn gain_quant(
             st.gain_idx_pos = *ana_pos;
             *ana_pos += 1;
             st.gc_pred_unq_st = st.gc_pred_st;
-            let (e, f, _, _) = gc_pred(&st.gc_pred_unq_st, mode, code, ov);
+            let (e, f, _, _) = gc_pred(&st.gc_pred_unq_st, mode, code);
             st.sf0_exp_gcode0 = e;
             st.sf0_frac_gcode0 = f;
             calc_filt_energies(
@@ -1236,20 +1190,18 @@ pub(crate) fn gain_quant(
                 &mut st.sf0_exp_coeff,
                 &mut cod_gain_frac,
                 &mut cod_gain_exp,
-                ov,
             );
-            gains.gain_cod = shl(cod_gain_frac, cod_gain_exp.wrapping_add(1), ov);
-            (st.sf0_exp_target_en, st.sf0_frac_target_en) = calc_target_energy(xn, ov);
+            gains.gain_cod = shl(cod_gain_frac, cod_gain_exp.wrapping_add(1));
+            (st.sf0_exp_target_en, st.sf0_frac_target_en) = calc_target_energy(xn);
             mr475_update_unq_pred(
                 &mut st.gc_pred_unq_st,
                 st.sf0_exp_gcode0,
                 st.sf0_frac_gcode0,
                 cod_gain_exp,
                 cod_gain_frac,
-                ov,
             );
         } else {
-            let (exp_gcode0, frac_gcode0, _, _) = gc_pred(&st.gc_pred_unq_st, mode, code, ov);
+            let (exp_gcode0, frac_gcode0, _, _) = gc_pred(&st.gc_pred_unq_st, mode, code);
             calc_filt_energies(
                 mode,
                 xn,
@@ -1261,9 +1213,8 @@ pub(crate) fn gain_quant(
                 &mut exp_coeff,
                 &mut cod_gain_frac,
                 &mut cod_gain_exp,
-                ov,
             );
-            let (exp_en, frac_en) = calc_target_energy(xn, ov);
+            let (exp_en, frac_en) = calc_target_energy(xn);
             let st0 = (
                 st.sf0_exp_gcode0,
                 st.sf0_frac_gcode0,
@@ -1292,11 +1243,10 @@ pub(crate) fn gain_quant(
                 sf0_gain_cod,
                 &mut gains.gain_pit,
                 &mut gains.gain_cod,
-                ov,
             );
         }
     } else {
-        let (exp_gcode0, frac_gcode0, exp_en, frac_en) = gc_pred(&st.gc_pred_st, mode, code, ov);
+        let (exp_gcode0, frac_gcode0, exp_en, frac_en) = gc_pred(&st.gc_pred_st, mode, code);
         let (mut qua_ener_mr122, mut qua_ener) = (0i16, 0i16);
         if mode == CodecMode::MR122 {
             gains.gain_cod = g_code(xn2, y2);
@@ -1307,7 +1257,6 @@ pub(crate) fn gain_quant(
                 &mut gains.gain_cod,
                 &mut qua_ener_mr122,
                 &mut qua_ener,
-                ov,
             );
             *ana_pos += 1;
         } else {
@@ -1322,7 +1271,6 @@ pub(crate) fn gain_quant(
                 &mut exp_coeff,
                 &mut cod_gain_frac,
                 &mut cod_gain_exp,
-                ov,
             );
             if mode == CodecMode::MR795 {
                 mr795_gain_quant(
@@ -1345,7 +1293,6 @@ pub(crate) fn gain_quant(
                     &mut qua_ener,
                     ana,
                     ana_pos,
-                    ov,
                 );
             } else {
                 ana[*ana_pos] = qua_gain(
@@ -1359,7 +1306,6 @@ pub(crate) fn gain_quant(
                     &mut gains.gain_cod,
                     &mut qua_ener_mr122,
                     &mut qua_ener,
-                    ov,
                 );
                 *ana_pos += 1;
             }

@@ -4,11 +4,12 @@
 //! `c_void`: callers `.cast()` their `#[repr(C)]` mirror); [`Decoder`] and [`Encoder`] wrap the
 //! decoder's and encoder's entry points.
 //!
-//! The reference keeps its overflow flag in one global (`refwb_Overflow`), shared by every
-//! thread: hold [`lock`] while calling into it (tests run in parallel).
+//! The reference's global overflow flag is one per thread here (build.rs), so tests call it in
+//! parallel.
 //!
 //! It includes CR 26.173-0027..29 (`dtx_vad_hist`: a NO_DATA frame during speech is DTX only
-//! after 8 frames without VAD), which the Rust port deliberately leaves out (a live patent).
+//! after 8 frames without VAD), which the Rust port deliberately leaves out
+//! (Nokia declared a patent for it).
 //! Differential tests must not send NO_DATA frames that the rule would treat differently.
 #![allow(non_upper_case_globals, non_snake_case)]
 
@@ -16,12 +17,8 @@
 pub const CACHE_DIR: &str = env!("CACHE_DIR");
 
 use std::ffi::{c_long, c_void};
-use std::sync::{Mutex, MutexGuard};
 
 unsafe extern "C" {
-    /// The reference's global overflow flag (`Flag Overflow` in basicop2.c).
-    pub static mut refwb_Overflow: i32;
-
     /// `dec_main.c`: allocates and resets a decoder state.
     pub fn refwb_Init_decoder(state: *mut *mut c_void);
     pub fn refwb_Close_decoder(state: *mut c_void);
@@ -53,32 +50,6 @@ unsafe extern "C" {
     pub fn refwb_encoder_homing_frame_test(input: *mut i16) -> i16;
     pub fn refwb_decoder_homing_frame_test(prms: *mut i16, mode: i16) -> i16;
     pub fn refwb_decoder_homing_frame_test_first(prms: *mut i16, mode: i16) -> i16;
-}
-
-static LOCK: Mutex<()> = Mutex::new(());
-
-/// Serialises use of the reference code (its global flag); a panicking holder doesn't poison it.
-pub fn lock() -> MutexGuard<'static, ()> {
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Reads the global overflow flag (hold [`lock`]).
-pub fn overflow() -> bool {
-    // SAFETY: a plain int the C code reads and writes; callers hold `lock`.
-    unsafe { refwb_Overflow != 0 }
-}
-
-/// Clears the global overflow flag (hold [`lock`]).
-pub fn clear_overflow() {
-    // SAFETY: as `overflow`.
-    unsafe { refwb_Overflow = 0 }
-}
-
-/// Runs `f` (calls into the reference) holding [`lock`] (the reference's overflow flag is
-/// global).
-pub fn with_ref<T>(f: impl FnOnce() -> T) -> T {
-    let _l = lock();
-    f()
 }
 
 /// The reference decoder's frame loop (`decoder.c` `main`) as it runs on `.awb` (MIME) and
@@ -121,7 +92,6 @@ impl Decoder {
         out: &mut [i16; 320],
     ) {
         assert!(prms.len() >= 477);
-        let _g = lock();
         let p = prms.as_mut_ptr();
         // SAFETY: `prms` holds every bit the reference reads, `out` 320 samples, `st` is live.
         unsafe {
@@ -205,7 +175,6 @@ impl Encoder {
     /// Encodes one frame at `mode` (0..=8) into `out` as a `.cod` vector frame stores it:
     /// 0x6b21, the TX frame type, `mode`, then one ±127 word per bit. Returns the words written.
     pub fn encode(&mut self, mode: i16, speech: &[i16; 320], out: &mut [i16; 480]) -> usize {
-        let _g = lock();
         let mut signal = *speech;
         let mut prms = [0i16; 477];
         let mut coding_mode = mode;

@@ -136,7 +136,6 @@ mod vs_ref {
     use crate::encoder::filters::vs_ref::signal;
     use crate::encoder::pitch::g_pitch;
     use crate::testutil::Rng;
-    use ref26173_sys::with_ref;
 
     use ref26173_sys::refwb_Q_gain2;
 
@@ -176,7 +175,7 @@ mod vs_ref {
                     clip,
                     &mut mem,
                 );
-                let ixc = with_ref(|| {
+                let ixc = {
                     // SAFETY: 64-sample vectors, the 4 correlations and memory words.
                     unsafe {
                         refwb_Q_gain2(
@@ -194,7 +193,7 @@ mod vs_ref {
                             memc.as_mut_ptr(),
                         )
                     }
-                });
+                };
                 assert_eq!(
                     (ix, gain_pit, gain_cod, mem),
                     (ixc, gpc, gcc, memc),

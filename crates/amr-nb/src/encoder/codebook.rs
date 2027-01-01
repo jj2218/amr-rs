@@ -11,8 +11,8 @@
 #![allow(clippy::needless_range_loop)] // index loops mirror the C code 1:1
 
 use crate::basic_op::{
-    Flag, MAX_16, MAX_32, MIN_16, add, l_abs, l_add, l_mac, l_mac_energy_from, l_msu, l_mult,
-    l_shl, max_abs, mult, negate, norm_l, round, shl, sum_abs,
+    MAX_32, add, energy, l_abs, l_add, l_mac, l_msu, l_mult, l_shl, max_abs, mult, negate, norm_l,
+    round, shl, sum_abs,
 };
 use crate::cnst::{CodecMode, L_SUBFR};
 use crate::math::inv_sqrt;
@@ -30,17 +30,17 @@ pub(crate) use crate::simd::{
 };
 
 /// `cor_h_x`: backward-filtered target `dn = <x, h shifted>`, normalised (`sf` headroom).
-pub(super) fn cor_h_x(h: &[i16], x: &[i16], dn: &mut [i16; L_CODE], sf: i16, ov: &mut Flag) {
-    cor_h_x2(h, x, dn, sf, NB_TRACK, STEP, ov);
+pub(super) fn cor_h_x(h: &[i16], x: &[i16], dn: &mut [i16; L_CODE], sf: i16) {
+    cor_h_x2(h, x, dn, sf, NB_TRACK, STEP);
 }
 
 /// `cor_h_x2`'s y32[i] = the C's saturating chain `L_mac(s, x[j], h[j - i])` over j >= i. With
 /// max|x| * sum|h| < 2^30 no partial sum saturates: then twice the (vectorised) plain sums.
-fn corr_hx_exact(h: &[i16], x: &[i16], ov: &mut Flag) -> [i32; L_CODE] {
+fn corr_hx_exact(h: &[i16], x: &[i16]) -> [i32; L_CODE] {
     if max_abs(&x[..L_CODE]) * sum_abs(&h[..L_CODE]) < 1 << 30 {
         crate::simd::corr_hx(h, x).map(|v| v << 1)
     } else {
-        core::array::from_fn(|i| (i..L_CODE).fold(0, |s, j| l_mac(s, x[j], h[j - i], ov)))
+        core::array::from_fn(|i| (i..L_CODE).fold(0, |s, j| l_mac(s, x[j], h[j - i])))
     }
 }
 
@@ -76,20 +76,19 @@ pub(super) fn cor_h_x2(
     sf: i16,
     nb_track: usize,
     step: usize,
-    ov: &mut Flag,
 ) {
-    let y32 = corr_hx_exact(h, x, ov);
+    let y32 = corr_hx_exact(h, x);
     let mut tot: i32 = 5;
     for k in 0..nb_track {
         let max = (k..L_CODE)
             .step_by(step)
             .map(|i| l_abs(y32[i]))
             .fold(0, i32::max);
-        tot = l_add(tot, max >> 1, ov);
+        tot = l_add(tot, max >> 1);
     }
     let j = norm_l(tot) - sf;
     for i in 0..L_CODE {
-        dn[i] = round(l_shl(y32[i], j), ov);
+        dn[i] = round(l_shl(y32[i], j));
     }
 }
 
@@ -98,7 +97,7 @@ pub(super) fn cor_h_x2(
 /// on wrap, not at `extract_h(s) == 32767`, uses 32440 for `mult(32767, 32440)` and truncates
 /// `h * k` instead of saturating: wrong on full-scale input.)
 #[inline(always)]
-fn cor_h_h2(h: &[i16], ov: &mut Flag) -> [i16; L_CODE] {
+fn cor_h_h2(h: &[i16]) -> [i16; L_CODE] {
     let h = &h[..L_CODE];
     // 2 + sum 2 h^2, saturating: the terms are >= 0 (-32768^2 saturates alone).
     let sum: i64 = 2 + h.iter().map(|&v| 2 * v as i64 * v as i64).sum::<i64>();
@@ -107,8 +106,8 @@ fn cor_h_h2(h: &[i16], ov: &mut Flag) -> [i16; L_CODE] {
         return core::array::from_fn(|i| h[i] >> 1);
     }
     let k = (l_shl(inv_sqrt(s >> 1), 7) >> 16) as i16;
-    let k = mult(k, 32440, ov);
-    core::array::from_fn(|i| round(l_shl(l_mult(h[i], k, ov), 9), ov))
+    let k = mult(k, 32440);
+    core::array::from_fn(|i| round(l_shl(l_mult(h[i], k), 9)))
 }
 
 /// Whether `cor_h`'s sums can saturate for this `h2`: every partial sum of the matrix (and its
@@ -123,20 +122,20 @@ fn rr_may_saturate(h2: &[i16; L_CODE]) -> bool {
 /// `cor_h`'s matrix exactly as TS 26.073 builds it (saturating `L_mac` chains). The rare
 /// fallback of the fast kernels (`rr_may_saturate`).
 #[cold]
-fn cor_h_exact(h2: &[i16; L_CODE], sign: &[i16; L_CODE], ov: &mut Flag) -> [[i16; L_CODE]; L_CODE] {
+fn cor_h_exact(h2: &[i16; L_CODE], sign: &[i16; L_CODE]) -> [[i16; L_CODE]; L_CODE] {
     let mut m = [[0i16; L_CODE]; L_CODE];
     let mut s: i32 = 0;
     for k in 0..L_CODE {
-        s = l_mac(s, h2[k], h2[k], ov);
+        s = l_mac(s, h2[k], h2[k]);
         let i = L_CODE - 1 - k;
-        m[i][i] = round(s, ov);
+        m[i][i] = round(s);
     }
     for dec in 1..L_CODE {
         let mut s: i32 = 0;
         for k in 0..L_CODE - dec {
             let (j, i) = (L_CODE - 1 - k, L_CODE - 1 - dec - k);
-            s = l_mac(s, h2[k], h2[k + dec], ov);
-            let v = mult(round(s, ov), mult(sign[i], sign[j], ov), ov);
+            s = l_mac(s, h2[k], h2[k + dec]);
+            let v = mult(round(s), mult(sign[i], sign[j]));
             m[j][i] = v;
             m[i][j] = v;
         }
@@ -152,9 +151,8 @@ fn cor_h_exact_tm<const T: usize, const N: usize, const W: usize>(
     sign: &[i16; L_CODE],
     rr: &mut Tm<T, N, W>,
     keep: impl Fn(usize, usize) -> bool,
-    ov: &mut Flag,
 ) {
-    let m = cor_h_exact(h2, sign, ov);
+    let m = cor_h_exact(h2, sign);
     for i in 0..L_CODE {
         for j in 0..L_CODE {
             if keep(i % T, j % T) || i == j {
@@ -224,12 +222,11 @@ pub(crate) fn cor_h_tm_portable<
     h: &[i16],
     sign: &[i16; L_CODE],
     rr: &mut Tm<T, N, W>,
-    ov: &mut Flag,
 ) {
     const { assert!(T * N == L_CODE && N <= W && T <= 5) };
-    let h2 = cor_h_h2(h, ov);
+    let h2 = cor_h_h2(h);
     if rr_may_saturate(&h2) {
-        return cor_h_exact_tm(&h2, sign, rr, |_, _| true, ov);
+        return cor_h_exact_tm(&h2, sign, rr, |_, _| true);
     }
     // hd[t][p] = h2[39 - (t + Tp)]; sg[t][p] = sign[t + Tp].
     let mut hd = [[0i16; W]; T];
@@ -284,12 +281,11 @@ pub(crate) fn cor_h_blocks_portable(
     sign: &[i16; L_CODE],
     rr: &mut RrTm,
     blocks: &[[usize; 2]; 2],
-    ov: &mut Flag,
 ) {
     const T: usize = NB_TRACK;
-    let h2 = cor_h_h2(h, ov);
+    let h2 = cor_h_h2(h);
     if rr_may_saturate(&h2) {
-        return cor_h_exact_tm(&h2, sign, rr, |ta, tb| blocks.contains(&[ta, tb]), ov);
+        return cor_h_exact_tm(&h2, sign, rr, |ta, tb| blocks.contains(&[ta, tb]));
     }
     // hd[t][p] = h2[39 - (t + Tp)] (as `cor_h_tm`)
     let mut hd = [[0i16; 8]; T];
@@ -486,8 +482,7 @@ pub(super) fn set_sign(
 /// `set_sign12k2`'s `round(L_shl(L_mac(L_mult(k_cn, cn), k_dn, dn), 10))` per sample, for
 /// k_cn, k_dn >= 0 (no L_mult saturates): t = k_cn cn + k_dn dn is exact in i32 and the chain
 /// is round(sat(t << 11)), clamped where (t << 11) + 0x8000 leaves i32 (selects, so the 40
-/// lanes vectorise; as `total_exc`). Unflagged: the encoder reads `ov` only in `g_pitch`,
-/// which clears it first.
+/// lanes vectorise; as `total_exc`).
 pub(super) fn sign_cor(
     k_cn: i16,
     cn: &[i16; L_CODE],
@@ -519,15 +514,14 @@ pub(super) fn set_sign12k2(
     nb_track: usize,
     ipos: &mut [i16],
     step: usize,
-    ov: &mut Flag,
 ) {
     let mut en = [0i16; L_CODE];
     let cn: &[i16; L_CODE] = cn[..L_CODE].try_into().unwrap();
     // TS 26.073's operators throughout (opencore sums dn's energy wrapping, skips L_shl's
     // saturation in k_dn and keeps its L_mac quirk). 40 samples, MR122 only.
-    let s = l_mac_energy_from(256, cn, ov);
+    let s = energy(256, cn);
     let k_cn = (l_shl(inv_sqrt(s), 5) >> 16) as i16;
-    let t = l_mac_energy_from(256, dn, ov);
+    let t = energy(256, dn);
     let k_dn = (l_shl(inv_sqrt(t), 5) >> 16) as i16;
     let fast = k_cn >= 0 && k_dn >= 0;
     let cors = sign_cor(k_cn, cn, k_dn, dn);
@@ -536,8 +530,8 @@ pub(super) fn set_sign12k2(
         let cor = if fast {
             cors[i]
         } else {
-            let s = l_mac(l_mult(k_cn, cn[i], ov), k_dn, val, ov);
-            round(l_shl(s, 10), ov)
+            let s = l_mac(l_mult(k_cn, cn[i]), k_dn, val);
+            round(l_shl(s, 10))
         };
         let neg = cor < 0;
         sign[i] = if neg { -32767 } else { 32767 };
@@ -573,10 +567,10 @@ pub(super) fn set_sign12k2(
 }
 
 /// Pitch sharpening of `v[T0..]` (the codebook searches' `if (T0 < L_CODE)` loops).
-pub(super) fn sharpen(v: &mut [i16], t0: i16, sharp: i16, ov: &mut Flag) {
+pub(super) fn sharpen(v: &mut [i16], t0: i16, sharp: i16) {
     for i in t0.max(0) as usize..L_CODE {
-        let temp = mult(v[i - t0 as usize], sharp, ov);
-        v[i] = add(v[i], temp, ov);
+        let temp = mult(v[i - t0 as usize], sharp);
+        v[i] = add(v[i], temp);
     }
 }
 
@@ -998,318 +992,59 @@ pub(crate) fn search_4i40_portable(
 /// saturating `L_add`, as selects). The C's first term is `L_mult` in some modes, `L_mac(0, ..)`
 /// in others: the same function.
 #[inline(always)]
-pub(crate) fn filtered_code_portable(
-    h: &[i16],
-    codvec: &[usize],
-    sign: &[i16],
-    y: &mut [i16],
-    ov: &mut Flag,
-) {
+pub(crate) fn filtered_code_portable(h: &[i16], codvec: &[usize], sign: &[i16], y: &mut [i16]) {
     let mut hp = [0i16; 2 * L_CODE];
     hp[L_CODE..].copy_from_slice(&h[..L_CODE]);
-    let mut sat = [0i32; 8];
     for (b, yb) in y[..L_CODE].as_chunks_mut::<8>().0.iter_mut().enumerate() {
         let mut s = [0i32; 8];
         for (&c, &sg) in codvec.iter().zip(sign) {
             let w: &[i16; 8] = hp[L_CODE + 8 * b - c..][..8].try_into().unwrap();
             for l in 0..8 {
-                let p = w[l] as i32 * sg as i32;
-                let big = p == 0x4000_0000; // L_mult saturates
-                let q = if big { MAX_32 } else { p << 1 };
-                let sum = s[l].wrapping_add(q);
-                let o = ((s[l] ^ sum) & (q ^ sum)) < 0;
-                sat[l] |= -((o | big) as i32);
-                s[l] = if o { (s[l] >> 31) ^ MAX_32 } else { sum };
+                s[l] = l_mac(s[l], w[l], sg);
             }
         }
-        for l in 0..8 {
-            let r = s[l].wrapping_add(0x8000);
-            let o = (!s[l] & r) < 0;
-            sat[l] |= -(o as i32);
-            yb[l] = (if o { MAX_32 } else { r } >> 16) as i16;
-        }
+        *yb = s.map(round);
     }
-    *ov |= sat.iter().any(|&f| f != 0);
 }
 
-/// `code_2i40_9bits` (MR475, MR515): 2 pulses; returns the position index, `sign` the signs.
-#[allow(clippy::too_many_arguments)] // mirrors the C signature
-pub(super) fn code_2i40_9bits(
-    sub_nr: usize,
+/// What the 2- to 4-pulse searches (`code_2i40_9bits` to `code_4i40_17bits`, MR475-MR795) share:
+/// `search(dn, dn2, dn_sign)` picks the pulse positions (`dn2`: all but each track's `keep`
+/// strongest marked), then the C's `build_code`, where `code_of(k, n, track)` is pulse k's
+/// `(index, sign bit)` for position `track + 5n`. Returns the codebook index and the signs.
+fn code_pulses<const P: usize>(
     x: &[i16],
-    h: &mut [i16],
-    t0: i16,
-    pitch_sharp: i16,
-    code: &mut [i16],
-    y: &mut [i16],
-    sign: &mut i16,
-    ov: &mut Flag,
-) -> i16 {
-    let l_temp = (pitch_sharp as i32) << 1;
-    let sharp = if l_temp != l_temp as i16 as i32 {
-        *ov = true;
-        if pitch_sharp > 0 { MAX_16 } else { MIN_16 }
-    } else {
-        l_temp as i16
-    };
-    if (t0 as usize) < L_CODE {
-        sharpen(h, t0, sharp, ov);
-    }
-    let mut dn = [0i16; L_CODE];
-    let mut dn2 = [0i16; L_CODE];
-    let mut dn_sign = [0i16; L_CODE];
-    let mut rr = RrTm::ZERO;
-    cor_h_x(h, x, &mut dn, 1, ov);
-    set_sign(&mut dn, &mut dn_sign, &mut dn2, 8);
-    let pairs = [0, 1].map(|t| {
-        let i = (sub_nr << 1) + (t << 3);
-        [STARTPOS[i] as usize, STARTPOS[i + 1] as usize]
-    });
-    cor_h_blocks(h, &dn_sign, &mut rr, &pairs.map(|[t0, t1]| [t1, t0]), ov);
-    let codvec = search_2i40(&dn, &rr, &pairs);
-    // build_code
-    let pt = &TRACKTABLE[sub_nr * 5..];
-    code[..L_CODE].fill(0);
-    let mut indx: i16 = 0;
-    let mut rsign: i16 = 0;
-    let mut sgn = [0i16; 2];
-    for k in 0..2 {
-        let i = codvec[k];
-        let mut index = ((i as i32 * 6554) >> 15) as i16;
-        let track = i as i16 - 5 * index;
-        let first = pt[track as usize];
-        let track = if k == 0 {
-            if first != 0 {
-                index += 64;
-            }
-            0
+    h: &[i16],
+    code: &mut [i16; L_CODE],
+    y: &mut [i16; L_CODE],
+    keep: usize,
+    search: impl FnOnce(&[i16; L_CODE], &[i16; L_CODE], &[i16; L_CODE]) -> [usize; P],
+    code_of: impl Fn(usize, i16, usize) -> (i16, u32),
+) -> [i16; 2] {
+    let (mut dn, mut dn2, mut dn_sign) = ([0; L_CODE], [0; L_CODE], [0; L_CODE]);
+    cor_h_x(h, x, &mut dn, 1);
+    set_sign(&mut dn, &mut dn_sign, &mut dn2, keep);
+    let codvec = search(&dn, &dn2, &dn_sign);
+    code.fill(0);
+    let (mut index, mut signs, mut sgn) = (0, 0, [0i16; P]);
+    for (k, &i) in codvec.iter().enumerate() {
+        let (ix, bit) = code_of(k, (i / STEP) as i16, i % STEP);
+        index += ix;
+        (code[i], sgn[k]) = if dn_sign[i] > 0 {
+            signs += 1 << bit;
+            (8191, 32767)
         } else {
-            index <<= 3;
-            1
+            (-8192, -32768)
         };
-        if dn_sign[i] > 0 {
-            code[i] = 8191;
-            sgn[k] = 32767;
-            rsign += 1 << track;
-        } else {
-            code[i] = -8192;
-            sgn[k] = -32768;
-        }
-        indx = indx.wrapping_add(index);
     }
-    *sign = rsign;
-    filtered_code(h, &codvec, &sgn, y, ov);
-    if (t0 as usize) < L_CODE {
-        sharpen(code, t0, sharp, ov);
-    }
-    indx
+    filtered_code(h, &codvec, &sgn, y);
+    [index, signs]
 }
 
-/// `code_2i40_11bits` (MR59): 2 pulses.
-#[allow(clippy::too_many_arguments)] // mirrors the C signature
-pub(super) fn code_2i40_11bits(
-    x: &[i16],
-    h: &mut [i16],
-    t0: i16,
-    pitch_sharp: i16,
-    code: &mut [i16],
-    y: &mut [i16],
-    sign: &mut i16,
-    ov: &mut Flag,
-) -> i16 {
-    const START_POS1: [usize; 2] = [1, 3];
-    const START_POS2: [usize; 4] = [0, 1, 2, 4];
-    let sharp = ((pitch_sharp as i32) << 1) as i16;
-    if (t0 as usize) < L_CODE {
-        sharpen(h, t0, sharp, ov);
-    }
-    let mut dn = [0i16; L_CODE];
-    let mut dn2 = [0i16; L_CODE];
-    let mut dn_sign = [0i16; L_CODE];
+/// `cor_h` for all tracks.
+fn rr_tm(h: &[i16], sign: &[i16; L_CODE]) -> RrTm {
     let mut rr = RrTm::ZERO;
-    cor_h_x(h, x, &mut dn, 1, ov);
-    set_sign(&mut dn, &mut dn_sign, &mut dn2, 8);
-    cor_h_tm(h, &dn_sign, &mut rr, ov);
-    let pairs: [[usize; 2]; 8] = core::array::from_fn(|k| [START_POS1[k / 4], START_POS2[k % 4]]);
-    let codvec = search_2i40(&dn, &rr, &pairs);
-    code[..L_CODE].fill(0);
-    let mut indx: i16 = 0;
-    let mut rsign: i16 = 0;
-    let mut sgn = [0i16; 2];
-    for k in 0..2 {
-        let i = codvec[k];
-        let mut index = ((i as i32 * 6554) >> 15) as i16;
-        let track_raw = i as i16 - (((index << 3) + (index << 1)) >> 1);
-        let mut track = track_raw;
-        match track_raw {
-            0 => {
-                track = 1;
-                index <<= 6;
-            }
-            1 => {
-                if k == 0 {
-                    track = 0;
-                    index <<= 1;
-                } else {
-                    track = 1;
-                    index = (index << 6) + 16;
-                }
-            }
-            2 => {
-                track = 1;
-                index = (index << 6) + 32;
-            }
-            3 => {
-                track = 0;
-                index = (index << 1) + 1;
-            }
-            4 => {
-                track = 1;
-                index = (index << 6) + 48;
-            }
-            _ => {}
-        }
-        if dn_sign[i] > 0 {
-            code[i] = 8191;
-            sgn[k] = 32767;
-            let t = shl(1, track, ov);
-            rsign = add(rsign, t, ov);
-        } else {
-            code[i] = -8192;
-            sgn[k] = -32768;
-        }
-        indx = add(indx, index, ov);
-    }
-    *sign = rsign;
-    filtered_code(h, &codvec, &sgn, y, ov);
-    if (t0 as usize) < L_CODE {
-        sharpen(code, t0, sharp, ov);
-    }
-    indx
-}
-
-/// `code_3i40_14bits` (MR67): 3 pulses.
-#[allow(clippy::too_many_arguments)] // mirrors the C signature
-pub(super) fn code_3i40_14bits(
-    x: &[i16],
-    h: &mut [i16],
-    t0: i16,
-    pitch_sharp: i16,
-    code: &mut [i16],
-    y: &mut [i16],
-    sign: &mut i16,
-    ov: &mut Flag,
-) -> i16 {
-    let sharp = ((pitch_sharp as i32) << 1) as i16;
-    if (t0 as usize) < L_CODE {
-        sharpen(h, t0, sharp, ov);
-    }
-    let mut dn = [0i16; L_CODE];
-    let mut dn2 = [0i16; L_CODE];
-    let mut dn_sign = [0i16; L_CODE];
-    let mut rr = RrTm::ZERO;
-    cor_h_x(h, x, &mut dn, 1, ov);
-    set_sign(&mut dn, &mut dn_sign, &mut dn2, 6);
-    cor_h_tm(h, &dn_sign, &mut rr, ov);
-    let codvec = search_3i40(&dn, &dn2, &rr);
-    code[..L_CODE].fill(0);
-    let mut indx: i16 = 0;
-    let mut rsign: i16 = 0;
-    let mut sgn = [0i16; 3];
-    for k in 0..3 {
-        let i = codvec[k];
-        let mut index = ((i as i32 * 6554) >> 15) as i16;
-        let mut track = i as i16 - index * 5;
-        match track {
-            1 => index <<= 4,
-            2 => index <<= 8,
-            3 => {
-                track = 1;
-                index = (index << 4) + 8;
-            }
-            4 => {
-                track = 2;
-                index = (index << 8) + 128;
-            }
-            _ => {}
-        }
-        if dn_sign[i] > 0 {
-            code[i] = 8191;
-            sgn[k] = 32767;
-            rsign = rsign.wrapping_add(1 << track);
-        } else {
-            code[i] = -8192;
-            sgn[k] = -32768;
-        }
-        indx = indx.wrapping_add(index);
-    }
-    *sign = rsign;
-    filtered_code(h, &codvec, &sgn, y, ov);
-    if (t0 as usize) < L_CODE {
-        sharpen(code, t0, sharp, ov);
-    }
-    indx
-}
-
-/// `code_4i40_17bits` (MR74, MR795): 4 pulses.
-#[allow(clippy::too_many_arguments)] // mirrors the C signature
-pub(super) fn code_4i40_17bits(
-    x: &[i16],
-    h: &mut [i16],
-    t0: i16,
-    pitch_sharp: i16,
-    code: &mut [i16],
-    y: &mut [i16],
-    sign: &mut i16,
-    ov: &mut Flag,
-) -> i16 {
-    let sharp = ((pitch_sharp as i32) << 1) as i16;
-    if (t0 as usize) < L_CODE {
-        sharpen(h, t0, sharp, ov);
-    }
-    let mut dn = [0i16; L_CODE];
-    let mut dn2 = [0i16; L_CODE];
-    let mut dn_sign = [0i16; L_CODE];
-    let mut rr = RrTm::ZERO;
-    cor_h_x(h, x, &mut dn, 1, ov);
-    set_sign(&mut dn, &mut dn_sign, &mut dn2, 4);
-    cor_h_tm(h, &dn_sign, &mut rr, ov);
-    let codvec = search_4i40(&dn, &dn2, &rr);
-    code[..L_CODE].fill(0);
-    let mut indx: i16 = 0;
-    let mut rsign: i16 = 0;
-    let mut sgn = [0i16; 4];
-    for k in 0..4 {
-        let i = codvec[k];
-        let index0 = ((i as i32 * 6554) >> 15) as i16;
-        let mut track = i as i16 - index0 * 5;
-        let mut index = GRAY[index0 as usize];
-        match track {
-            1 => index <<= 3,
-            2 => index <<= 6,
-            3 => index <<= 10,
-            4 => {
-                track = 3;
-                index = (index << 10) + 512;
-            }
-            _ => {}
-        }
-        if dn_sign[i] > 0 {
-            code[i] = 8191;
-            sgn[k] = 32767;
-            rsign = rsign.wrapping_add(1 << track);
-        } else {
-            code[i] = -8192;
-            sgn[k] = -32768;
-        }
-        indx = indx.wrapping_add(index);
-    }
-    *sign = rsign;
-    filtered_code(h, &codvec, &sgn, y, ov);
-    if t0 < L_CODE as i16 {
-        sharpen(code, t0, sharp, ov);
-    }
-    indx
+    cor_h_tm(h, sign, &mut rr);
+    rr
 }
 
 /// One pulse pair's N × N candidates (`[j][i]`, rows of `W` lanes; lanes `N..W` are padding):
@@ -1551,10 +1286,9 @@ pub(crate) fn cor_h_search_8i40_portable<const W: usize, const NARROW: bool, con
     ipos: &mut [i16; 8],
     pos_max: &[i16; NB_TRACK_MR102],
     codvec: &mut [usize; 8],
-    ov: &mut Flag,
 ) {
     let mut rr = RrTm4::<W>::ZERO;
-    cor_h_tm_portable::<NB_TRACK_MR102, 10, W, NARROW>(h, sign, &mut rr, ov);
+    cor_h_tm_portable::<NB_TRACK_MR102, 10, W, NARROW>(h, sign, &mut rr);
     search_8i40_portable::<W, L32>(dn, &rr, ipos, pos_max, codvec);
 }
 
@@ -1653,7 +1387,6 @@ fn search_pairs_exact<const T: usize, const N: usize, const W: usize, const P: u
     pos_max: &[i16; T],
     codvec: &mut [usize; P],
 ) {
-    let ov = &mut false;
     let r = |a: usize, b: usize| rr.at(a, b);
     let i0 = pos_max[ipos[0] as usize] as usize;
     let (mut psk, mut alpk) = (-1i16, 1i16);
@@ -1664,46 +1397,46 @@ fn search_pairs_exact<const T: usize, const N: usize, const W: usize, const P: u
         let mut pos = [0usize; P];
         pos[0] = i0;
         pos[1] = pos_max[ipos[1] as usize] as usize;
-        let mut ps0 = add(dn[pos[0]], dn[pos[1]], ov);
-        let mut alp0 = l_mult(r(pos[0], pos[0]), 2048, ov);
-        alp0 = l_mac(alp0, r(pos[1], pos[1]), 2048, ov);
-        alp0 = l_mac(alp0, r(pos[0], pos[1]), 4096, ov);
+        let mut ps0 = add(dn[pos[0]], dn[pos[1]]);
+        let mut alp0 = l_mult(r(pos[0], pos[0]), 2048);
+        alp0 = l_mac(alp0, r(pos[1], pos[1]), 2048);
+        alp0 = l_mac(alp0, r(pos[0], pos[1]), 4096);
         let (mut sq, mut alp) = (-1i16, 1i16);
         for p in 1..T {
             let [rd, rc, ad, ac, ar, a2c] = PAIR_W[p].map(|w| w as i16);
             let (ta, tb) = (ipos[2 * p] as usize, ipos[2 * p + 1] as usize);
             let mut rrv = [0i16; L_CODE];
             for ib in (tb..L_CODE).step_by(T) {
-                let mut s = l_mult(r(ib, ib), rd, ov);
+                let mut s = l_mult(r(ib, ib), rd);
                 for &q in &pos[..2 * p] {
-                    s = l_mac(s, r(q, ib), rc, ov);
+                    s = l_mac(s, r(q, ib), rc);
                 }
-                rrv[ib] = round(s, ov);
+                rrv[ib] = round(s);
             }
             let (mut ps, mut best) = (0i16, (ta, tb));
             (sq, alp) = (-1, 1);
             for ia in (ta..L_CODE).step_by(T) {
-                let ps1 = add(ps0, dn[ia], ov);
-                let mut alp1 = l_mac(alp0, r(ia, ia), ad, ov);
+                let ps1 = add(ps0, dn[ia]);
+                let mut alp1 = l_mac(alp0, r(ia, ia), ad);
                 for &q in &pos[..2 * p] {
-                    alp1 = l_mac(alp1, r(q, ia), ac, ov);
+                    alp1 = l_mac(alp1, r(q, ia), ac);
                 }
                 for ib in (tb..L_CODE).step_by(T) {
-                    let ps2 = add(ps1, dn[ib], ov);
-                    let mut alp2 = l_mac(alp1, rrv[ib], ar, ov);
-                    alp2 = l_mac(alp2, r(ia, ib), a2c, ov);
-                    let sq2 = mult(ps2, ps2, ov);
-                    let alp_16 = round(alp2, ov);
-                    if l_msu(l_mult(alp, sq2, ov), sq, alp_16, ov) > 0 {
+                    let ps2 = add(ps1, dn[ib]);
+                    let mut alp2 = l_mac(alp1, rrv[ib], ar);
+                    alp2 = l_mac(alp2, r(ia, ib), a2c);
+                    let sq2 = mult(ps2, ps2);
+                    let alp_16 = round(alp2);
+                    if l_msu(l_mult(alp, sq2), sq, alp_16) > 0 {
                         (sq, ps, alp, best) = (sq2, ps2, alp_16, (ia, ib));
                     }
                 }
             }
             (pos[2 * p], pos[2 * p + 1]) = best;
             ps0 = ps;
-            alp0 = l_mult(alp, 16384, ov);
+            alp0 = l_mult(alp, 16384);
         }
-        if l_msu(l_mult(alpk, sq, ov), psk, alp, ov) > 0 {
+        if l_msu(l_mult(alpk, sq), psk, alp) > 0 {
             (psk, alpk) = (sq, alp);
             *codvec = pos;
         }
@@ -1905,7 +1638,6 @@ pub(super) fn code_8i40_31bits(
     cod: &mut [i16],
     y: &mut [i16],
     indx: &mut [i16],
-    ov: &mut Flag,
 ) {
     const NB_PULSE: usize = 8;
     let mut ipos = [0i16; NB_PULSE];
@@ -1913,7 +1645,7 @@ pub(super) fn code_8i40_31bits(
     let mut codvec = [0usize; NB_PULSE];
     let mut dn = [0i16; L_CODE];
     let mut sign = [0i16; L_CODE];
-    cor_h_x2(h, x, &mut dn, 2, NB_TRACK_MR102, STEP_MR102, ov);
+    cor_h_x2(h, x, &mut dn, 2, NB_TRACK_MR102, STEP_MR102);
     set_sign12k2(
         &mut dn,
         cn,
@@ -1922,9 +1654,8 @@ pub(super) fn code_8i40_31bits(
         NB_TRACK_MR102,
         &mut ipos,
         STEP_MR102,
-        ov,
     );
-    cor_h_search_8i40(h, &sign, &dn, &mut ipos, &pos_max, &mut codvec, ov);
+    cor_h_search_8i40(h, &sign, &dn, &mut ipos, &pos_max, &mut codvec);
     // build_code
     let mut sign_indx = [-1i16; NB_TRACK_MR102];
     let mut pos_indx = [-1i16; NB_PULSE];
@@ -1962,7 +1693,7 @@ pub(super) fn code_8i40_31bits(
             pos_indx[track + NB_TRACK_MR102] = pos_index;
         }
     }
-    filtered_code(h, &codvec, &sgn, y, ov);
+    filtered_code(h, &codvec, &sgn, y);
     // compress_code
     indx[..NB_TRACK_MR102].copy_from_slice(&sign_indx);
     indx[NB_TRACK_MR102] = compress10(pos_indx[0], pos_indx[4], pos_indx[1]);
@@ -1987,7 +1718,6 @@ pub(super) fn code_10i40_35bits(
     cod: &mut [i16],
     y: &mut [i16],
     indx: &mut [i16],
-    ov: &mut Flag,
 ) {
     const NB_PULSE: usize = 10;
     let mut ipos = [0i16; NB_PULSE];
@@ -1996,7 +1726,7 @@ pub(super) fn code_10i40_35bits(
     let mut dn = [0i16; L_CODE];
     let mut sign = [0i16; L_CODE];
     let mut rr = RrTm::ZERO;
-    cor_h_x(h, x, &mut dn, 2, ov);
+    cor_h_x(h, x, &mut dn, 2);
     set_sign12k2(
         &mut dn,
         cn,
@@ -2005,9 +1735,8 @@ pub(super) fn code_10i40_35bits(
         NB_TRACK,
         &mut ipos,
         STEP,
-        ov,
     );
-    cor_h_tm(h, &sign, &mut rr, ov);
+    cor_h_tm(h, &sign, &mut rr);
     search_10i40(&dn, &rr, &mut ipos, &pos_max, &mut codvec);
     // build_code
     cod[..L_CODE].fill(0);
@@ -2044,7 +1773,7 @@ pub(super) fn code_10i40_35bits(
     }
     // y: the C's L_mult/L_mac chain over the ten +-8192-signed copies of h, then round
     // (saturating; opencore's shortcut, sum(+-64 h) >> 8, wraps for ten aligned pulses).
-    filtered_code(h, &codvec, &sgn, y, ov);
+    filtered_code(h, &codvec, &sgn, y);
     // q_p
     for (n, v) in indx[..10].iter_mut().enumerate() {
         let tmp = *v;
@@ -2072,57 +1801,92 @@ pub(crate) fn cbsearch(
     ana_pos: &mut usize,
     mode: CodecMode,
     sub_nr: usize,
-    ov: &mut Flag,
 ) {
-    let mut index = 0i16;
-    let p = *ana_pos;
-    match mode {
-        CodecMode::MR475 | CodecMode::MR515 => {
-            ana[p] = code_2i40_9bits(sub_nr, x, h, t0, pitch_sharp, code, y, &mut index, ov);
-            ana[p + 1] = index;
-            *ana_pos += 2;
-        }
-        CodecMode::MR59 => {
-            ana[p] = code_2i40_11bits(x, h, t0, pitch_sharp, code, y, &mut index, ov);
-            ana[p + 1] = index;
-            *ana_pos += 2;
-        }
-        CodecMode::MR67 => {
-            ana[p] = code_3i40_14bits(x, h, t0, pitch_sharp, code, y, &mut index, ov);
-            ana[p + 1] = index;
-            *ana_pos += 2;
-        }
-        CodecMode::MR74 | CodecMode::MR795 => {
-            ana[p] = code_4i40_17bits(x, h, t0, pitch_sharp, code, y, &mut index, ov);
-            ana[p + 1] = index;
-            *ana_pos += 2;
-        }
-        CodecMode::MR102 => {
-            let sharp = shl(pitch_sharp, 1, ov);
-            sharpen_from(h, t0, sharp, ov);
-            code_8i40_31bits(x, res2, h, code, y, &mut ana[p..], ov);
-            *ana_pos += 7;
-            sharpen_from(code, t0, sharp, ov);
-        }
-        _ => {
-            let sharp = shl(gain_pit, 1, ov);
-            for i in t0.max(0) as usize..L_SUBFR {
-                let temp = ((h[i - t0 as usize] as i32 * sharp as i32) >> 15) as i16;
-                h[i] = add(h[i], temp, ov);
+    let sharp = shl(
+        if mode == CodecMode::MR122 {
+            gain_pit
+        } else {
+            pitch_sharp
+        },
+        1,
+    );
+    sharpen(h, t0, sharp);
+    let ana = &mut ana[*ana_pos..];
+    *ana_pos +=
+        match mode {
+            CodecMode::MR475 | CodecMode::MR515 => {
+                let pairs = [0, 1].map(|t| {
+                    let i = (sub_nr << 1) + (t << 3);
+                    [STARTPOS[i] as usize, STARTPOS[i + 1] as usize]
+                });
+                let second = &TRACKTABLE[sub_nr * 5..];
+                let search = |dn: &_, _: &_, sign: &_| {
+                    let mut rr = RrTm::ZERO;
+                    cor_h_blocks(h, sign, &mut rr, &pairs.map(|[t0, t1]| [t1, t0]));
+                    search_2i40(dn, &rr, &pairs)
+                };
+                ana[..2].copy_from_slice(&code_pulses(x, h, code, y, 8, search, |k, n, track| {
+                    match k {
+                        0 if second[track] != 0 => (n + 64, 0),
+                        0 => (n, 0),
+                        _ => (n << 3, 1),
+                    }
+                }));
+                2
             }
-            code_10i40_35bits(x, res2, h, code, y, &mut ana[p..], ov);
-            *ana_pos += 10;
-            sharpen_from(code, t0, sharp, ov);
-        }
-    }
-}
-
-/// The unconditional `for (i = T0; i < L_SUBFR; i++)` sharpening loops of `cbsearch`.
-pub(super) fn sharpen_from(v: &mut [i16], t0: i16, sharp: i16, ov: &mut Flag) {
-    for i in t0.max(0) as usize..L_SUBFR {
-        let temp = mult(v[i - t0 as usize], sharp, ov);
-        v[i] = add(v[i], temp, ov);
-    }
+            CodecMode::MR59 => {
+                let pairs =
+                    core::array::from_fn::<_, 8, _>(|k| [[1, 3][k / 4], [0, 1, 2, 4][k % 4]]);
+                let search = |dn: &_, _: &_, sign: &_| search_2i40(dn, &rr_tm(h, sign), &pairs);
+                ana[..2].copy_from_slice(&code_pulses(x, h, code, y, 8, search, |k, n, track| {
+                    match track {
+                        0 => (n << 6, 1),
+                        1 if k == 0 => (n << 1, 0),
+                        1 => ((n << 6) + 16, 1),
+                        2 => ((n << 6) + 32, 1),
+                        3 => ((n << 1) + 1, 0),
+                        _ => ((n << 6) + 48, 1),
+                    }
+                }));
+                2
+            }
+            CodecMode::MR67 => {
+                let search = |dn: &_, dn2: &_, sign: &_| search_3i40(dn, dn2, &rr_tm(h, sign));
+                ana[..2].copy_from_slice(&code_pulses(x, h, code, y, 6, search, |_, n, track| {
+                    match track {
+                        0 => (n, 0),
+                        1 => (n << 4, 1),
+                        2 => (n << 8, 2),
+                        3 => ((n << 4) + 8, 1),
+                        _ => ((n << 8) + 128, 2),
+                    }
+                }));
+                2
+            }
+            CodecMode::MR74 | CodecMode::MR795 => {
+                let search = |dn: &_, dn2: &_, sign: &_| search_4i40(dn, dn2, &rr_tm(h, sign));
+                ana[..2].copy_from_slice(&code_pulses(x, h, code, y, 4, search, |_, n, track| {
+                    let n = GRAY[n as usize];
+                    match track {
+                        0 => (n, 0),
+                        1 => (n << 3, 1),
+                        2 => (n << 6, 2),
+                        3 => (n << 10, 3),
+                        _ => ((n << 10) + 512, 3),
+                    }
+                }));
+                2
+            }
+            CodecMode::MR102 => {
+                code_8i40_31bits(x, res2, h, code, y, ana);
+                7
+            }
+            _ => {
+                code_10i40_35bits(x, res2, h, code, y, ana);
+                10
+            }
+        };
+    sharpen(code, t0, sharp);
 }
 
 #[cfg(all(test, oracle))]

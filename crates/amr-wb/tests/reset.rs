@@ -1,13 +1,13 @@
 //! `reset()` against a fresh instance (the oracle): stream X, `reset`, stream Y must equal a
-//! new encoder or decoder on Y. The resets assign state field by field; a field left out
-//! would leak X into Y. X drives the stateful paths (loud noise, mode switches, DTX hangover
+//! new encoder or decoder on Y. A field a reset leaves out would leak
+//! X into Y. X drives the stateful paths (loud noise, mode switches, DTX hangover
 //! and comfort noise, bad and lost frames); Y has speech-like input and silence. Modes switch
 //! every frame, so mode-specific state (6.60/8.85 pitch-gain clipping) is read on speech.
 //! Mutants (2026-11-18, one field dropped from a reset each): the synthesis, weighting, open-loop
 //! lag and gain states fail. Equivalent after a reset: `prev_ft`, `sid_update_counter` (the
 //! VAD's reset hangover sends speech frames first, which re-initialise the SID state).
 //! Quantised away on these streams (no index moves): `mem_w0`, `gp_clip`, `ada_w`,
-//! `old_t0_med`, `mem_levinson`. The decoder's reset is `*self = Self::new()`.
+//! `old_t0_med`, `mem_levinson`.
 use amr_wb::{Decoder, Dtx, Encoder, L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType};
 
 #[path = "../src/testutil.rs"]
@@ -124,5 +124,37 @@ fn decoder_reset_equals_a_fresh_decoder() {
         dec.decode(fr.frame_type, fr.mode, &fr.bits, &mut a);
         fresh.decode(fr.frame_type, fr.mode, &fr.bits, &mut b);
         assert_eq!(a, b, "frame {i} of Y");
+    }
+}
+
+/// The decoder homes on its homing frame and on no frame one bit away, but for the 23.85 kbit/s
+/// bits that the reference ignores too: the high-band gains (4 per subframe) and bit 257.
+#[test]
+fn only_the_homing_frame_homes() {
+    let home = [8; L_FRAME];
+    for mode in Mode::ALL {
+        let dhf = Encoder::new(Dtx::Off).encode(mode, &home);
+        let speech = Encoder::new(Dtx::Off).encode(mode, &[1000; L_FRAME]);
+        // homed by a whole homing frame, a decoder answers the next with the homing pattern
+        let homes = |flip: Option<usize>| {
+            let mut first = dhf.clone();
+            if let Some(i) = flip {
+                first.bits[i] ^= 1;
+            }
+            let (mut dec, mut out) = (Decoder::new(), [0; L_FRAME]);
+            dec.decode_frame(&speech, &mut out); // a new decoder is homed
+            dec.decode_frame(&first, &mut out);
+            dec.decode_frame(&dhf, &mut out);
+            out == home
+        };
+        assert!(homes(None), "{mode:?}");
+        let ignored: Vec<usize> = (0..mode.bits()).filter(|&i| homes(Some(i))).collect();
+        let want = match mode {
+            Mode::MD2385 => [152..156, 257..262, 367..371, 473..477]
+                .map(Vec::from_iter)
+                .concat(),
+            _ => vec![],
+        };
+        assert_eq!(ignored, want, "{mode:?}");
     }
 }

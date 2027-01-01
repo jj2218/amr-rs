@@ -1,5 +1,8 @@
-//! Pure-Rust, bit-exact AMR-WB (3GPP TS 26.173, ITU-T G.722.2) speech decoder and encoder,
-//! with RFC 4867 packing (`.awb` files and RTP payloads).
+//! AMR-WB speech codec in pure Rust (Adaptive Multi-Rate Wideband, G.722.2, `.awb`): encoder and
+//! decoder, DTX, RFC 4867 files and RTP; bit-exact with 3GPP TS 26.173; `no_std`.
+//!
+//! **Which crate:** `amr-nb` for 8 kHz AMR (`.amr`, magic `#!AMR\n`, MP4 sample entry `samr`),
+//! `amr-wb` for 16 kHz AMR-WB (`.awb`, magic `#!AMR-WB\n`, `sawb`). Their APIs are alike.
 //!
 //! Bit-exact on the official 3GPP TS 26.174 decoder and encoder test vectors and
 //! differentially tested against the TS 26.173 reference C. The decoder is ported from
@@ -9,7 +12,8 @@
 //! Audio is 16 kHz, 16-bit mono PCM in frames of 320 samples (20 ms), 14-bit as the reference
 //! codec uses it. The [`Decoder`] turns one frame of serial bits (TS 26.173 parameter order,
 //! one bit per `i16`) into PCM, the [`Encoder`] PCM into such bits; [`rfc4867`] reads such
-//! frames from bytes and writes them.
+//! frames from bytes and writes them. Audio at another rate must be resampled to [`SAMPLE_RATE`]
+//! first (e.g. crate `sample-rate`), stereo mixed to mono.
 //!
 //! **One deliberate difference from TS 26.173:** NO_DATA frames are handled as before CR
 //! 26.173-0027..29 (2007), as opencore does: a NO_DATA frame during speech starts the
@@ -37,9 +41,14 @@
 //! let mut dec = Decoder::new();
 //! let mut out = Vec::new();
 //! for frame in rfc4867::read_storage(&file)? {
-//!     let f = frame?;
+//!     // A damaged frame is concealed like a lost one (`?` would lose the audio before it) and
+//!     // reported: reading goes on at the next frames that fit.
+//!     let frame = frame.unwrap_or_else(|e| {
+//!         eprintln!("{e}");
+//!         rfc4867::Frame::no_data()
+//!     });
 //!     let mut samples = [0i16; L_FRAME];
-//!     dec.decode_frame(&f, &mut samples);
+//!     dec.decode_frame(&frame, &mut samples);
 //!     out.extend_from_slice(&samples);
 //! }
 //! assert_eq!(out.len(), pcm.len());
@@ -78,7 +87,7 @@ mod testutil;
 #[cfg(all(test, oracle))]
 mod vs_ref;
 
-pub use cnst::{L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType, SID_BITS};
+pub use cnst::{L_FRAME, MAX_SERIAL_SIZE, Mode, RxFrameType, SAMPLE_RATE, SID_BITS};
 pub use decoder::Decoder;
 pub use encoder::{Dtx, Encoder};
 

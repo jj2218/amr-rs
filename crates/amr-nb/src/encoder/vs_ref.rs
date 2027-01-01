@@ -18,7 +18,7 @@ pub(crate) fn mode_of(g: &mut Rng) -> CodecMode {
 
 /// The TS 26.073 reference (`ref26073-sys`) behind the opencore-shaped signatures these tests
 /// were written against: the tables argument is unused, the reference's global overflow flag is
-/// ORed into `o` ([`with_ref`]: sticky, as opencore's). Each call holds the reference lock.
+/// ORed into `o` ([`with_ref`]: sticky, as opencore's).
 #[allow(clippy::too_many_arguments)]
 pub(crate) mod refc {
     use super::CFlag;

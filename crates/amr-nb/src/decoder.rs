@@ -3,9 +3,10 @@
 //! Bit-exact port of opencore-amr 0.1.6 (Apache-2.0); conformance-tested against the official
 //! 3GPP TS 26.074 test vectors (`just conform`).
 
-use crate::basic_op::{Flag, MAX_16, MIN_16, add, l_mac_energy, l_mult, l_shr, mult, round, shl};
+use crate::basic_op::{add, energy, l_mult, l_shr, mult, round, shl};
 use crate::cnst::{
-    CodecMode, L_FRAME, L_INTERPOL, L_SUBFR, M, MAX_SERIAL_SIZE, MP1, Mode, PIT_MAX, RxFrameType,
+    CodecMode, EHF, L_FRAME, L_FRAME_BY2, L_INTERPOL, L_SUBFR, M, MAX_PRM_SIZE, MAX_SERIAL_SIZE,
+    MP1, Mode, PIT_MAX, RxFrameType, SHARPMAX, SHARPMIN,
 };
 use crate::dtx::{DtxDecDeps, DtxDecState, DtxState, build_cn_param, dtx_dec};
 use crate::excitation::{
@@ -27,20 +28,14 @@ use crate::post::post_pro::{PostProcessState, post_process};
 use crate::post::pstfilt::{PostFilterState, post_filter};
 use crate::tables;
 
-const MAX_PRM_SIZE: usize = 57;
 const AZ_SIZE: usize = 4 * MP1;
 const EXC_ENERGY_HIST_LEN: usize = 9;
 const LTP_GAIN_HISTORY_LEN: usize = 9;
-const SHARPMAX: i16 = 13017;
-const SHARPMIN: i16 = 0;
 const PIT_MIN: i16 = 20;
 const PIT_MIN_MR122: i16 = 18;
-const L_FRAME_BY2: usize = 80;
 /// `old_exc` length and the offset of the current excitation (`exc`) inside it.
 const OLD_EXC_LEN: usize = L_SUBFR + PIT_MAX + L_INTERPOL;
 const EXC: usize = PIT_MAX + L_INTERPOL;
-/// Encoder homing frame sample value (TS 26.073 `EHF_MASK`).
-const EHF: i16 = 0x0008;
 
 /// `Decoder_amrState`.
 #[derive(Clone)]
@@ -68,32 +63,17 @@ struct DecoderAmr {
     pred_state: GcPredState,
     ph_disp_st: PhDispState,
     dtx_decoder_state: DtxDecState,
-    overflow: Flag,
-}
-
-const LSP_INIT: [i16; M] = [
-    30000, 26000, 21000, 15000, 8000, 0, -8000, -15000, -21000, -26000,
-];
-
-/// `(x << 1)` saturated to 16 bits, as the C code spells it out for `pit_sharp`.
-fn sat_shl1(x: i16) -> i16 {
-    let t = (x as i32) << 1;
-    if t != t as i16 as i32 {
-        if x > 0 { MAX_16 } else { MIN_16 }
-    } else {
-        t as i16
-    }
 }
 
 impl DecoderAmr {
-    /// `Decoder_amr_init` (everything it resets is reset again by `reset(MR475)`).
+    /// `Decoder_amr_init`.
     fn new() -> Self {
-        let mut s = Self {
+        Self {
             old_exc: [0; OLD_EXC_LEN],
-            lsp_old: [0; M],
+            lsp_old: crate::tables::LSP_INIT_DATA,
             mem_syn: [0; M],
-            sharp: 0,
-            old_t0: 0,
+            sharp: SHARPMIN,
+            old_t0: 40,
             prev_bf: 0,
             prev_pdf: 0,
             state: 0,
@@ -103,7 +83,7 @@ impl DecoderAmr {
             voiced_hangover: 0,
             ltp_gain_history: [0; LTP_GAIN_HISTORY_LEN],
             background_state: BgnScdState::default(),
-            nodata_seed: 0,
+            nodata_seed: 21845,
             cb_gain_aver_state: CbGainAverageState::default(),
             lsp_avg_st: LspAvgState::default(),
             lsf_state: DPlsfState::default(),
@@ -112,52 +92,20 @@ impl DecoderAmr {
             pred_state: GcPredState::default(),
             ph_disp_st: PhDispState::default(),
             dtx_decoder_state: DtxDecState::new(),
-            overflow: false,
-        };
-        s.reset(CodecMode::MR475);
-        s
+        }
     }
 
-    /// `Decoder_amr_reset`. With `MRDTX`, speech history needed by comfort noise is kept.
-    fn reset(&mut self, mode: CodecMode) {
-        let dtx = mode == CodecMode::MRDTX;
-        // C zeroes only the history part (`PIT_MAX + L_INTERPOL`), not the current subframe.
-        self.old_exc[..EXC].fill(0);
-        if !dtx {
-            self.mem_syn = [0; M];
-        }
-        self.sharp = SHARPMIN;
-        self.old_t0 = 40;
-        self.overflow = false;
-        if !dtx {
-            self.lsp_old = LSP_INIT;
-        }
-        self.prev_bf = 0;
-        self.prev_pdf = 0;
-        self.state = 0;
-        self.t0_lag_buff = 40;
-        self.in_background_noise = 0;
-        self.voiced_hangover = 0;
-        if !dtx {
-            self.exc_energy_hist = [0; EXC_ENERGY_HIST_LEN];
-        }
-        self.ltp_gain_history = [0; LTP_GAIN_HISTORY_LEN];
-        self.cb_gain_aver_state.reset();
-        if !dtx {
-            self.lsp_avg_st.reset();
-        }
-        self.lsf_state.reset();
-        self.ec_gain_p_st.reset();
-        self.ec_gain_c_st.reset();
-        if !dtx {
-            self.pred_state.reset();
-        }
-        self.background_state.reset();
-        self.nodata_seed = 21845;
-        self.ph_disp_st.reset();
-        if !dtx {
-            self.dtx_decoder_state.reset();
-        }
+    /// `Decoder_amr_reset(MRDTX)`: all but the speech history that comfort noise continues from.
+    fn reset_for_dtx(&mut self) {
+        *self = Self {
+            lsp_old: self.lsp_old,
+            mem_syn: self.mem_syn,
+            exc_energy_hist: self.exc_energy_hist,
+            lsp_avg_st: self.lsp_avg_st.clone(),
+            pred_state: self.pred_state,
+            dtx_decoder_state: self.dtx_decoder_state.clone(),
+            ..Self::new()
+        };
     }
 
     /// `Decoder_amr`: decodes one frame of parameters into `synth`; `a_t` receives the four
@@ -165,19 +113,16 @@ impl DecoderAmr {
     fn decode(
         &mut self,
         mode: CodecMode,
-        parm: &[i16],
+        parm: &mut [i16; MAX_PRM_SIZE + 1],
         frame_type: RxFrameType,
         synth: &mut [i16; L_FRAME],
         a_t: &mut [i16; AZ_SIZE],
     ) {
         use CodecMode::*;
-        let mut ov = self.overflow;
-        let new_dtx_state = self.dtx_decoder_state.rx_dtx_handler(frame_type, &mut ov);
+        let new_dtx_state = self.dtx_decoder_state.rx_dtx_handler(frame_type);
 
         if new_dtx_state != DtxState::Speech {
-            self.overflow = ov;
-            self.reset(MRDTX);
-            let mut ov = self.overflow;
+            self.reset_for_dtx();
             dtx_dec(
                 &mut self.dtx_decoder_state,
                 DtxDecDeps {
@@ -191,19 +136,14 @@ impl DecoderAmr {
                 parm,
                 synth,
                 a_t,
-                &mut ov,
             );
-            lsf_lsp(&self.lsf_state.past_lsf_q, &mut self.lsp_old, M, &mut ov);
-            lsp_avg(&mut self.lsp_avg_st, &self.lsf_state.past_lsf_q, &mut ov);
+            lsf_lsp(&self.lsf_state.past_lsf_q, &mut self.lsp_old, M);
+            lsp_avg(&mut self.lsp_avg_st, &self.lsf_state.past_lsf_q);
             self.dtx_decoder_state.dtx_global_state = new_dtx_state;
-            self.overflow = ov;
             return;
         }
 
         // Bad / lost frame handling.
-        let mut parm_buf = [0i16; MAX_PRM_SIZE + 1];
-        parm_buf[..parm.len().min(MAX_PRM_SIZE + 1)]
-            .copy_from_slice(&parm[..parm.len().min(MAX_PRM_SIZE + 1)]);
         let (mut bfi, mut pdfi) = (0i16, 0i16);
         match frame_type {
             RxFrameType::SpeechBad | RxFrameType::NoData | RxFrameType::Onset => {
@@ -213,10 +153,9 @@ impl DecoderAmr {
                     build_cn_param(
                         &mut self.nodata_seed,
                         tables::PRMNO[m] as usize,
-                        bitno(mode),
-                        &mut parm_buf,
+                        mode.bitno(),
+                        parm,
                         &tables::WINDOW_200_40,
-                        &mut ov,
                     );
                 }
             }
@@ -248,30 +187,16 @@ impl DecoderAmr {
         // LSP decoding and interpolation.
         let prev_lsf = self.lsf_state.past_lsf_q;
         let mut lsp_new = [0i16; M];
-        let mut p = 0usize; // index into parm_buf (the C `parm` pointer)
+        let mut p = 0usize; // index into parm (the C `parm` pointer)
         if mode != MR122 {
-            d_plsf_3(
-                &mut self.lsf_state,
-                mode,
-                bfi,
-                &parm_buf,
-                &mut lsp_new,
-                &mut ov,
-            );
+            d_plsf_3(&mut self.lsf_state, mode, bfi, parm, &mut lsp_new);
             p += 3;
-            int_lpc_1to3(&self.lsp_old, &lsp_new, a_t, &mut ov);
+            int_lpc_1to3(&self.lsp_old, &lsp_new, a_t);
         } else {
             let mut lsp_mid = [0i16; M];
-            d_plsf_5(
-                &mut self.lsf_state,
-                bfi,
-                &parm_buf,
-                &mut lsp_mid,
-                &mut lsp_new,
-                &mut ov,
-            );
+            d_plsf_5(&mut self.lsf_state, bfi, parm, &mut lsp_mid, &mut lsp_new);
             p += 5;
-            int_lpc_1and3(&self.lsp_old, &lsp_mid, &lsp_new, a_t, &mut ov);
+            int_lpc_1and3(&self.lsp_old, &lsp_mid, &lsp_new, a_t);
         }
         self.lsp_old = lsp_new;
         crate::stages::mark(crate::stages::D_LSP);
@@ -282,7 +207,7 @@ impl DecoderAmr {
         let mut lsf_i = [0i16; M];
         let mut t0 = 0i16; // C: uninitialised; Dec_lag6 only reads it for relative lags
         let mut t0_frac;
-        let mut index_mr475 = 0i16;
+        let mut gain_index = 0i16;
         let mut gain_pit = 0i16;
         let mut gain_code;
         let mut even_subfr = 0i16;
@@ -297,7 +222,7 @@ impl DecoderAmr {
             }
 
             // Pitch lag and adaptive codebook.
-            let mut index = parm_buf[p];
+            let index = parm[p];
             p += 1;
             if mode != MR122 {
                 let flag4 = matches!(mode, MR475 | MR515 | MR59 | MR67) as i16;
@@ -309,8 +234,7 @@ impl DecoderAmr {
                     t0_max = PIT_MAX as i16;
                     t0_min = t0_max - delta_frc_range;
                 }
-                (t0, t0_frac) =
-                    dec_lag3(index, t0_min, t0_max, pit_flag, self.old_t0, flag4, &mut ov);
+                (t0, t0_frac) = dec_lag3(index, t0_min, t0_max, pit_flag, self.old_t0, flag4);
                 self.t0_lag_buff = t0;
                 if bfi != 0 {
                     if self.old_t0 < PIT_MAX as i16 {
@@ -337,201 +261,86 @@ impl DecoderAmr {
             }
 
             // Innovative (algebraic) codebook.
-            let mut pit_sharp;
             match mode {
-                MR475 | MR515 => {
-                    index = parm_buf[p];
-                    let sign = parm_buf[p + 1];
-                    p += 2;
-                    decode_2i40_9bits(subfr_nr, sign, index, &mut code, &mut ov);
-                    pit_sharp = sat_shl1(self.sharp);
-                }
-                MR59 => {
-                    index = parm_buf[p];
-                    let sign = parm_buf[p + 1];
-                    p += 2;
-                    decode_2i40_11bits(sign, index, &mut code);
-                    pit_sharp = sat_shl1(self.sharp);
-                }
-                MR67 => {
-                    index = parm_buf[p];
-                    let sign = parm_buf[p + 1];
-                    p += 2;
-                    decode_3i40_14bits(sign, index, &mut code);
-                    pit_sharp = sat_shl1(self.sharp);
-                }
-                MR74 | MR795 => {
-                    index = parm_buf[p];
-                    let sign = parm_buf[p + 1];
-                    p += 2;
-                    decode_4i40_17bits(sign, index, &mut code);
-                    pit_sharp = sat_shl1(self.sharp);
-                }
                 MR102 => {
-                    dec_8i40_31bits(&parm_buf[p..p + 7], &mut code, &mut ov);
+                    dec_8i40_31bits(&parm[p..p + 7], &mut code);
                     p += 7;
-                    pit_sharp = sat_shl1(self.sharp);
+                }
+                MR122 => {
+                    // MR122: the pitch gain is coded before the codebook.
+                    gain_pit = self.pitch_gain(mode, bfi, parm[p]);
+                    dec_10i40_35bits(&parm[p + 1..p + 11], &mut code);
+                    p += 11;
                 }
                 _ => {
-                    // MR122: pitch gain is coded per subframe before the codebook.
-                    index = parm_buf[p];
-                    p += 1;
-                    gain_pit = if bfi != 0 {
-                        ec_gain_pitch(&self.ec_gain_p_st, self.state, &mut ov)
-                    } else {
-                        d_gain_pitch(mode, index)
-                    };
-                    ec_gain_pitch_update(
-                        &mut self.ec_gain_p_st,
-                        bfi,
-                        self.prev_bf,
-                        &mut gain_pit,
-                        &mut ov,
-                    );
-                    dec_10i40_35bits(&parm_buf[p..p + 10], &mut code);
-                    p += 10;
-                    pit_sharp = sat_shl1(gain_pit);
+                    let (index, sign) = (parm[p], parm[p + 1]);
+                    p += 2;
+                    match mode {
+                        MR59 => decode_2i40_11bits(sign, index, &mut code),
+                        MR67 => decode_3i40_14bits(sign, index, &mut code),
+                        MR74 | MR795 => decode_4i40_17bits(sign, index, &mut code),
+                        _ => decode_2i40_9bits(subfr_nr, sign, index, &mut code),
+                    }
                 }
             }
+            let sharp = if mode == MR122 { gain_pit } else { self.sharp };
+            let mut pit_sharp = shl(sharp, 1);
             // Pitch sharpening of the innovation.
             for i in (t0.max(0) as usize)..L_SUBFR {
-                let temp = mult(code[i - t0 as usize], pit_sharp, &mut ov);
-                code[i] = add(code[i], temp, &mut ov);
+                let temp = mult(code[i - t0 as usize], pit_sharp);
+                code[i] = add(code[i], temp);
             }
 
             // Gains.
-            if mode == MR475 {
-                if even_subfr != 0 {
-                    index_mr475 = parm_buf[p];
-                    p += 1;
-                }
-                if bfi == 0 {
-                    (gain_pit, gain_code) = dec_gain(
-                        &mut self.pred_state,
-                        mode,
-                        index_mr475,
-                        &code,
-                        even_subfr,
-                        &mut ov,
-                    );
-                } else {
-                    gain_pit = ec_gain_pitch(&self.ec_gain_p_st, self.state, &mut ov);
-                    gain_code = ec_gain_code(
-                        &self.ec_gain_c_st,
-                        &mut self.pred_state,
-                        self.state,
-                        &mut ov,
-                    );
-                }
-                ec_gain_pitch_update(
-                    &mut self.ec_gain_p_st,
-                    bfi,
-                    self.prev_bf,
-                    &mut gain_pit,
-                    &mut ov,
-                );
-                ec_gain_code_update(
-                    &mut self.ec_gain_c_st,
-                    bfi,
-                    self.prev_bf,
-                    &mut gain_code,
-                    &mut ov,
-                );
-                pit_sharp = gain_pit.min(SHARPMAX);
-            } else if mode <= MR74 || mode == MR102 {
-                index = parm_buf[p];
-                p += 1;
-                if bfi == 0 {
-                    (gain_pit, gain_code) = dec_gain(
-                        &mut self.pred_state,
-                        mode,
-                        index,
-                        &code,
-                        even_subfr,
-                        &mut ov,
-                    );
-                } else {
-                    gain_pit = ec_gain_pitch(&self.ec_gain_p_st, self.state, &mut ov);
-                    gain_code = ec_gain_code(
-                        &self.ec_gain_c_st,
-                        &mut self.pred_state,
-                        self.state,
-                        &mut ov,
-                    );
-                }
-                ec_gain_pitch_update(
-                    &mut self.ec_gain_p_st,
-                    bfi,
-                    self.prev_bf,
-                    &mut gain_pit,
-                    &mut ov,
-                );
-                ec_gain_code_update(
-                    &mut self.ec_gain_c_st,
-                    bfi,
-                    self.prev_bf,
-                    &mut gain_code,
-                    &mut ov,
-                );
-                pit_sharp = gain_pit.min(SHARPMAX);
-                if mode == MR102 && self.old_t0 > (L_SUBFR + 5) as i16 {
-                    pit_sharp >>= 2;
-                }
-            } else {
-                index = parm_buf[p];
-                p += 1;
+            if matches!(mode, MR795 | MR122) {
                 if mode == MR795 {
-                    gain_pit = if bfi != 0 {
-                        ec_gain_pitch(&self.ec_gain_p_st, self.state, &mut ov)
-                    } else {
-                        d_gain_pitch(mode, index)
-                    };
-                    ec_gain_pitch_update(
-                        &mut self.ec_gain_p_st,
-                        bfi,
-                        self.prev_bf,
-                        &mut gain_pit,
-                        &mut ov,
-                    );
-                    index = parm_buf[p];
+                    gain_pit = self.pitch_gain(mode, bfi, parm[p]);
                     p += 1;
                 }
                 gain_code = if bfi == 0 {
-                    d_gain_code(&mut self.pred_state, mode, index, &code, &mut ov)
+                    d_gain_code(&mut self.pred_state, mode, parm[p], &code)
                 } else {
-                    ec_gain_code(
-                        &self.ec_gain_c_st,
-                        &mut self.pred_state,
-                        self.state,
-                        &mut ov,
+                    ec_gain_code(&self.ec_gain_c_st, &mut self.pred_state, self.state)
+                };
+                p += 1;
+            } else {
+                // MR475: one index for two subframes.
+                if mode != MR475 || even_subfr != 0 {
+                    gain_index = parm[p];
+                    p += 1;
+                }
+                (gain_pit, gain_code) = if bfi == 0 {
+                    dec_gain(&mut self.pred_state, mode, gain_index, &code, even_subfr)
+                } else {
+                    (
+                        ec_gain_pitch(&self.ec_gain_p_st, self.state),
+                        ec_gain_code(&self.ec_gain_c_st, &mut self.pred_state, self.state),
                     )
                 };
-                ec_gain_code_update(
-                    &mut self.ec_gain_c_st,
-                    bfi,
-                    self.prev_bf,
-                    &mut gain_code,
-                    &mut ov,
-                );
-                pit_sharp = if mode == MR795 {
-                    gain_pit.min(SHARPMAX)
-                } else {
-                    gain_pit
-                };
+                ec_gain_pitch_update(&mut self.ec_gain_p_st, bfi, self.prev_bf, &mut gain_pit);
+            }
+            ec_gain_code_update(&mut self.ec_gain_c_st, bfi, self.prev_bf, &mut gain_code);
+            pit_sharp = if mode == MR122 {
+                gain_pit
+            } else {
+                gain_pit.min(SHARPMAX)
+            };
+            if mode == MR102 && self.old_t0 > (L_SUBFR + 5) as i16 {
+                pit_sharp >>= 2;
             }
 
             if mode != MR475 || even_subfr == 0 {
                 self.sharp = gain_pit.min(SHARPMAX);
             }
-            pit_sharp = shl(pit_sharp, 1, &mut ov);
+            pit_sharp = shl(pit_sharp, 1);
             if pit_sharp > 16384 {
                 for (e, &x) in excp.iter_mut().zip(&self.old_exc[EXC..]) {
-                    let temp = mult(x, pit_sharp, &mut ov);
-                    let mut t = l_mult(temp, gain_pit, &mut ov);
+                    let temp = mult(x, pit_sharp);
+                    let mut t = l_mult(temp, gain_pit);
                     if mode == MR122 {
                         t >>= 1;
                     }
-                    *e = round(t, &mut ov);
+                    *e = round(t);
                 }
             }
 
@@ -555,7 +364,6 @@ impl DecoderAmr {
                 &self.lsf_state.past_lsf_q,
                 i_subfr as i16,
                 &mut lsf_i,
-                &mut ov,
             );
             let mut gain_code_mix = cb_gain_average(
                 &mut self.cb_gain_aver_state,
@@ -569,7 +377,6 @@ impl DecoderAmr {
                 self.prev_pdf,
                 self.in_background_noise,
                 self.voiced_hangover,
-                &mut ov,
             );
             if mode > MR67 && mode != MR102 {
                 gain_code_mix = gain_code;
@@ -582,7 +389,7 @@ impl DecoderAmr {
                 (gain_pit >> 1, 2)
             };
             exc_enhanced[..L_SUBFR].copy_from_slice(&self.old_exc[EXC..EXC + L_SUBFR]);
-            total_exc::<true>(
+            total_exc(
                 (&mut self.old_exc[EXC..EXC + L_SUBFR]).try_into().unwrap(),
                 &code,
                 pitch_fac,
@@ -609,13 +416,12 @@ impl DecoderAmr {
                 &mut code,
                 pitch_fac,
                 tmp_shift,
-                &mut ov,
             );
             crate::stages::mark(crate::stages::D_EXC);
 
             // Excitation energy (for error concealment).
-            let l_temp = l_mac_energy(&exc_enhanced, &mut ov) >> 1;
-            let (sq, exp) = crate::math::sqrt_l_exp(l_temp, &mut ov);
+            let l_temp = energy(0, &exc_enhanced) >> 1;
+            let (sq, exp) = crate::math::sqrt_l_exp(l_temp);
             let l_temp = l_shr(sq, (exp >> 1) + 15);
             let exc_energy = (l_temp >> 2) as i16;
 
@@ -633,7 +439,6 @@ impl DecoderAmr {
                     self.voiced_hangover,
                     self.prev_bf,
                     careful_flag,
-                    &mut ov,
                 );
             }
             if !(self.in_background_noise != 0 && (bfi != 0 || self.prev_bf != 0) && self.state < 4)
@@ -645,15 +450,16 @@ impl DecoderAmr {
             // Synthesis.
             let az = &a_t[subfr_nr as usize * MP1..(subfr_nr as usize + 1) * MP1];
             let out = &mut synth[i_subfr..i_subfr + L_SUBFR];
-            if pit_sharp > 16384 {
+            let x = if pit_sharp > 16384 {
                 for (e, &x) in excp.iter_mut().zip(&exc_enhanced) {
-                    *e = add(*e, x, &mut ov);
+                    *e = add(*e, x);
                 }
-                crate::post::agc::agc2(&exc_enhanced, &mut excp, L_SUBFR, &mut ov);
-                ov = syn_filt(az, &excp, out, L_SUBFR, &mut self.mem_syn, false);
+                crate::post::agc::agc2(&exc_enhanced, &mut excp, L_SUBFR);
+                &excp
             } else {
-                ov = syn_filt(az, &exc_enhanced, out, L_SUBFR, &mut self.mem_syn, false);
-            }
+                &exc_enhanced
+            };
+            let ov = syn_filt(az, x, out, L_SUBFR, &mut self.mem_syn, false);
             // TS 26.073: on overflow (the reference's global flag, which `Syn_filt` sets) scale
             // the excitation down and re-synthesise. (opencore's Syn_filt reports nothing: this
             // branch was unreachable there.)
@@ -678,30 +484,24 @@ impl DecoderAmr {
             &self.ltp_gain_history,
             synth,
             &mut self.voiced_hangover,
-            &mut ov,
         );
         self.dtx_decoder_state
-            .activity_update(&self.lsf_state.past_lsf_q, synth, &mut ov);
+            .activity_update(&self.lsf_state.past_lsf_q, synth);
         self.prev_bf = bfi;
         self.prev_pdf = pdfi;
-        lsp_avg(&mut self.lsp_avg_st, &self.lsf_state.past_lsf_q, &mut ov);
+        lsp_avg(&mut self.lsp_avg_st, &self.lsf_state.past_lsf_q);
         self.dtx_decoder_state.dtx_global_state = new_dtx_state;
-        self.overflow = ov;
     }
-}
 
-/// Bits per parameter for `mode` (`bitno_ptr[mode]`).
-fn bitno(mode: CodecMode) -> &'static [i16] {
-    match mode {
-        CodecMode::MR475 => &tables::BITNO_MR475,
-        CodecMode::MR515 => &tables::BITNO_MR515,
-        CodecMode::MR59 => &tables::BITNO_MR59,
-        CodecMode::MR67 => &tables::BITNO_MR67,
-        CodecMode::MR74 => &tables::BITNO_MR74,
-        CodecMode::MR795 => &tables::BITNO_MR795,
-        CodecMode::MR102 => &tables::BITNO_MR102,
-        CodecMode::MR122 => &tables::BITNO_MR122,
-        CodecMode::MRDTX => &tables::BITNO_MRDTX,
+    /// The pitch gain where it has an index of its own (MR795, MR122), or its concealment.
+    fn pitch_gain(&mut self, mode: CodecMode, bfi: i16, index: i16) -> i16 {
+        let mut gain = if bfi == 0 {
+            d_gain_pitch(mode, index)
+        } else {
+            ec_gain_pitch(&self.ec_gain_p_st, self.state)
+        };
+        ec_gain_pitch_update(&mut self.ec_gain_p_st, bfi, self.prev_bf, &mut gain);
+        gain
     }
 }
 
@@ -712,7 +512,7 @@ fn bits2prm(
     prm: &mut [i16; MAX_PRM_SIZE + 1],
 ) -> usize {
     let mut b = 0;
-    let widths = bitno(mode);
+    let widths = mode.bitno();
     for (p, &w) in prm.iter_mut().zip(widths) {
         let mut v: i16 = 0;
         for &bit in &bits[b..b + w as usize] {
@@ -735,18 +535,19 @@ const DHF_PARAMS: [&[i16]; 8] = include!("dhf_params.in");
 /// Input is one frame of serial bits (one bit per `i16`, as in the 3GPP test vectors), its
 /// receive frame type and codec mode; output is 160 samples of 13-bit PCM (left-aligned in `i16`).
 ///
-/// A lost frame is decoded as [`RxFrameType::NoData`] (or [`RxFrameType::SpeechBad`] when its
-/// bits arrived damaged): the decoder conceals it from its state.
+/// Nothing received for a frame's 20 ms, whether the packet was lost or the sender paused (DTX):
+/// decode [`Frame::no_data()`](crate::rfc4867::Frame::no_data); the decoder conceals the loss or
+/// goes on with the comfort noise. Damaged bits: [`RxFrameType::SpeechBad`].
 ///
 /// ```
-/// use amr_nb::{Decoder, MAX_SERIAL_SIZE, Mode, RxFrameType};
+/// use amr_nb::{Decoder, Dtx, Encoder, L_FRAME, Mode, rfc4867::Frame};
 ///
 /// let mut dec = Decoder::new();
-/// let mut pcm = [0i16; 160];
-/// let bits = [0i16; MAX_SERIAL_SIZE]; // one bit per element, as received
-/// dec.decode(RxFrameType::SpeechGood, Mode::MR122, &bits, &mut pcm);
+/// let mut pcm = [0i16; L_FRAME];
+/// let received = Encoder::new(Dtx::Off).encode(Mode::MR122, &pcm);
+/// dec.decode_frame(&received, &mut pcm);
 /// // The next frame was lost in transit: conceal it.
-/// dec.decode(RxFrameType::NoData, Mode::MR122, &[0; MAX_SERIAL_SIZE], &mut pcm);
+/// dec.decode_frame(&Frame::no_data(), &mut pcm);
 /// ```
 #[derive(Clone)]
 pub struct Decoder {
@@ -774,29 +575,24 @@ impl Decoder {
     /// A decoder in the reset (homed) state.
     #[must_use]
     pub fn new() -> Self {
-        let mut d = Self {
+        Self {
             amr: DecoderAmr::new(),
             post_state: PostFilterState::default(),
             post_hp_state: PostProcessState::default(),
             prev_mode: Mode::MR475,
             homed: true,
-        };
-        d.reset();
-        d
+        }
     }
 
     /// `Speech_Decode_Frame_reset`: back to the initial state.
     pub fn reset(&mut self) {
-        self.amr.reset(CodecMode::MR475);
-        self.post_state.reset();
-        self.post_hp_state.reset();
-        self.prev_mode = Mode::MR475;
-        self.homed = true;
+        *self = Self::new();
     }
 
     /// Decodes one frame. `bits` holds the frame's serial bits, one per element (0 or 1), in
     /// TS 26.073 parameter order: `mode.bits()` of them for speech frames, [`SID_BITS`] for
-    /// SID frames, none read for [`RxFrameType::NoData`]. `mode` is ignored for NO_DATA
+    /// SID frames. [`RxFrameType::NoData`] frames carry none: pass zeros (only the test for the
+    /// decoder homing frame reads them, as the reference's). `mode` is ignored for NO_DATA
     /// frames: the last frame's is used (for a SID frame, `mode` is its mode indication), as
     /// the TS 26.073 reference does.
     ///
@@ -860,13 +656,11 @@ impl Decoder {
             bits2prm(CodecMode::MRDTX, bits, &mut parm);
         }
         let mut az = [0i16; AZ_SIZE];
-        self.amr.decode(mode, &parm, frame_type, synth, &mut az);
+        self.amr.decode(mode, &mut parm, frame_type, synth, &mut az);
         crate::stages::mark(crate::stages::D_TAIL);
-        let mut ov = self.amr.overflow;
-        post_filter(&mut self.post_state, mode, synth, &az, &mut ov);
+        post_filter(&mut self.post_state, mode, synth, &az);
         crate::stages::mark(crate::stages::D_POSTFILTER);
-        post_process(&mut self.post_hp_state, synth, L_FRAME, &mut ov);
-        self.amr.overflow = ov;
+        post_process(&mut self.post_hp_state, synth, L_FRAME);
         for s in synth.iter_mut() {
             *s &= !7; // 13-bit output (0xfff8)
         }

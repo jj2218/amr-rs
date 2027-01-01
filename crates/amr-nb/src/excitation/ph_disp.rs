@@ -1,14 +1,14 @@
 //! Adaptive phase dispersion / anti-sparseness processing (`dec/ph_disp.cpp`).
 
 use super::{CodecMode, L_SUBFR};
-use crate::basic_op::{Flag, MAX_32, MIN_32, l_shl, round};
+use crate::basic_op::{MAX_32, add, l_mac, l_mult, l_shl, round};
 use crate::tables::{PH_IMP_LOW, PH_IMP_LOW_MR795, PH_IMP_MID, PH_IMP_MID_MR795};
 use CodecMode::{MR74, MR102, MR122, MR795};
 
 const PHDGAINMEMSIZE: usize = 5;
 const PHDTHR1LTP: i16 = 9830;
 const PHDTHR2LTP: i16 = 14746;
-const ONFACTPLUS1: i32 = 16384;
+const ONFACTPLUS1: i16 = 16384;
 const ONLENGTH: i16 = 2;
 
 /// `ph_dispState`.
@@ -19,13 +19,6 @@ pub(crate) struct PhDispState {
     pub(crate) prev_cb_gain: i16,
     pub(crate) lock_full: i16,
     pub(crate) onset: i16,
-}
-
-impl PhDispState {
-    /// `ph_disp_reset` (the C's return value is always 0: its NULL check has no Rust equivalent).
-    pub(crate) fn reset(&mut self) {
-        *self = Self::default();
-    }
 }
 
 /// `ph_disp_lock`
@@ -50,7 +43,6 @@ pub(crate) fn ph_disp(
     inno: &mut [i16],
     pitch_fac: i16,
     tmp_shift: i16,
-    ov: &mut Flag,
 ) {
     state.gain_mem[4] = state.gain_mem[3];
     state.gain_mem[3] = state.gain_mem[2];
@@ -64,17 +56,7 @@ pub(crate) fn ph_disp(
         2
     };
 
-    let mut l_temp = (state.prev_cb_gain as i32 * ONFACTPLUS1) << 1;
-    if l_temp > 0x1fff_ffff {
-        *ov = true;
-        l_temp = MAX_32;
-    } else if l_temp < -536_870_912 {
-        *ov = true;
-        l_temp = MIN_32;
-    } else {
-        l_temp <<= 2;
-    }
-    let tmp1 = round(l_temp, ov);
+    let tmp1 = round(l_shl(l_mult(state.prev_cb_gain, ONFACTPLUS1), 2));
     if cb_gain > tmp1 {
         state.onset = ONLENGTH;
     } else if state.onset > 0 {
@@ -129,16 +111,14 @@ pub(crate) fn ph_disp(
         // starting at L - ppos: one fixed-length saturating pass per pulse (vectorised; the
         // C's head/tail split gave variable-length loops that stayed scalar).
         let inno: &mut [i16; L_SUBFR] = (&mut inno[..L_SUBFR]).try_into().unwrap();
-        let mut o = false;
         for &ppos in &ps_poss[..nze] {
             let w: &[i16; L_SUBFR] = imp2[L_SUBFR - ppos..][..L_SUBFR].try_into().unwrap();
-            o |= add_scaled(inno, w, inno_sav[ppos]);
+            add_scaled(inno, w, inno_sav[ppos]);
         }
-        *ov |= o;
     }
 
     let x: &mut [i16; L_SUBFR] = (&mut x[..L_SUBFR]).try_into().unwrap();
-    total_exc::<false>(
+    total_exc(
         x,
         inno[..L_SUBFR].try_into().unwrap(),
         pitch_fac,
@@ -155,13 +135,7 @@ pub(crate) fn ph_disp(
 /// branch on it is loop-invariant; tested -40..=3). No overflow output: the decoder resets the
 /// flag before `Syn_filt`, its only reader, as the reference does.
 #[inline]
-pub(crate) fn total_exc<const MAC: bool>(
-    x: &mut [i16; L_SUBFR],
-    c: &[i16; L_SUBFR],
-    pf: i16,
-    g: i16,
-    shift: i16,
-) {
+pub(crate) fn total_exc(x: &mut [i16; L_SUBFR], c: &[i16; L_SUBFR], pf: i16, g: i16, shift: i16) {
     debug_assert!(shift < 16);
     if pf != i16::MIN && g != i16::MIN && (0..=2).contains(&shift) {
         // Fast form (every caller's case): no L_mult saturates, so |x pf|, |c g| < 2^30 and
@@ -183,25 +157,7 @@ pub(crate) fn total_exc<const MAC: bool>(
         return;
     }
     for (xi, &ci) in x.iter_mut().zip(c) {
-        let p = *xi as i32 * pf as i32;
-        let pm = p == 0x4000_0000;
-        let a = if pm { MAX_32 } else { p.wrapping_shl(1) };
-        // L_mac = L_add(a, L_mult(c, g)), saturating, as TS 26.073 (both call sites; opencore's
-        // L_mac skips the saturation when a equals the product, and one site uses a wrapping
-        // `L_add(a, c * g << 1)`).
-        let r = ci as i32 * g as i32;
-        let rm = r == 0x4000_0000;
-        let b = if rm { MAX_32 } else { r << 1 };
-        let sum = a.wrapping_add(b);
-        let f = ((a ^ sum) & (b ^ sum)) < 0;
-        let s = if f { (a >> 31) ^ MAX_32 } else { sum };
-        let t = l_shl(s, shift);
-        let ro = t > MAX_32 - 0x8000;
-        *xi = if ro {
-            i16::MAX
-        } else {
-            ((t + 0x8000) >> 16) as i16
-        };
+        *xi = round(l_shl(l_mac(l_mult(*xi, pf), ci, g), shift));
     }
 }
 
@@ -220,21 +176,12 @@ const IMP2_MID: [i16; 2 * L_SUBFR] = doubled(&PH_IMP_MID);
 const IMP2_LOW_MR795: [i16; 2 * L_SUBFR] = doubled(&PH_IMP_LOW_MR795);
 const IMP2_MID_MR795: [i16; 2 * L_SUBFR] = doubled(&PH_IMP_MID_MR795);
 
-/// `dst[j] = sat(dst[j] + (c * imp[j]) >> 15)`; true if any add saturated.
+/// `dst[j] = sat(dst[j] + (c * imp[j]) >> 15)`.
 #[inline(never)]
-fn add_scaled(dst: &mut [i16; L_SUBFR], imp: &[i16; L_SUBFR], c: i16) -> bool {
-    let mut o = 0u16;
+fn add_scaled(dst: &mut [i16; L_SUBFR], imp: &[i16; L_SUBFR], c: i16) {
     for (d, &h) in dst.iter_mut().zip(imp) {
-        let t = ((c as i32 * h as i32) >> 15) as i16;
-        let (s, f) = d.overflowing_add(t);
-        o |= f as u16;
-        *d = if f {
-            if t < 0 { i16::MIN } else { i16::MAX }
-        } else {
-            s
-        };
+        *d = add(*d, ((c as i32 * h as i32) >> 15) as i16);
     }
-    o != 0
 }
 
 #[cfg(all(test, oracle))]
@@ -333,12 +280,11 @@ mod vs_ref {
         let mut g = Rng::new(30);
         let mut r = PhDispState::default();
         let mut c = CState::default();
-        r.reset();
         assert_eq!(unsafe { c_ph_disp_reset(&mut c) }, 0);
         for n in 0..N {
             match g.u64() % 64 {
                 0 => {
-                    r.reset();
+                    r = Default::default();
                     unsafe { c_ph_disp_reset(&mut c) };
                 }
                 1..=4 => {
@@ -368,9 +314,9 @@ mod vs_ref {
             });
             let inno0 = inno(&mut g);
 
-            let (mut rx, mut ri, mut ro) = (x0, inno0, false);
+            let (mut rx, mut ri, _ro) = (x0, inno0, false);
             ph_disp(
-                &mut r, mode, &mut rx, cb_gain, ltp_gain, &mut ri, pitch_fac, tmp_shift, &mut ro,
+                &mut r, mode, &mut rx, cb_gain, ltp_gain, &mut ri, pitch_fac, tmp_shift,
             );
             let (mut cx, mut ci, mut co) = (x0, inno0, 0);
             unsafe {
@@ -443,20 +389,14 @@ mod vs_ref {
                     (x[i], c[i]) = (32767 - i as i16, 32767 - i as i16);
                 }
                 let mut xr = x;
-                let (r, co) = run_c(&mut xr, &c, pf, gq, shift, mac, &mut cls);
+                let r = run_c(&mut xr, &c, pf, gq, shift, mac, &mut cls);
                 let mut xs = x;
-                total_exc::<true>(&mut xs, &c, pf, gq, shift);
-                let _ = co; // the reference's flag is global: values only
+                total_exc(&mut xs, &c, pf, gq, shift);
                 assert_eq!(xs, r, "case {case} (opencore's equal-operands quirk)");
             }
             let mut xr = x;
-            let (r, co) = run_c(&mut xr, &c, pf, gn, shift, mac, &mut cls);
-            if mac {
-                total_exc::<true>(&mut x, &c, pf, gn, shift)
-            } else {
-                total_exc::<false>(&mut x, &c, pf, gn, shift)
-            };
-            let _ = co;
+            let r = run_c(&mut xr, &c, pf, gn, shift, mac, &mut cls);
+            total_exc(&mut x, &c, pf, gn, shift);
             assert_eq!(x, r, "case {case}: mac {mac} pf {pf} g {gn} shift {shift}");
         }
         assert!(cls.iter().all(|&n| n > 1000), "classes {cls:?}");
@@ -471,7 +411,7 @@ mod vs_ref {
         shift: i16,
         mac: bool,
         cls: &mut [u32; 6],
-    ) -> ([i16; L_SUBFR], bool) {
+    ) -> [i16; L_SUBFR] {
         let mut o = 0i32;
         for (xi, &ci) in x.iter_mut().zip(c) {
             let p = *xi as i32 * pf as i32;
@@ -493,6 +433,6 @@ mod vs_ref {
                 *xi = pv_round(t, &mut o);
             }
         }
-        (*x, o != 0)
+        *x
     }
 }

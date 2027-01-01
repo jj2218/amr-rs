@@ -90,6 +90,9 @@ interleaving/CRC/robust sorting). Oracles, all green:
   1–4 frames per packet), frame sizes vs opencore's tables, header layouts worked out by hand
   from the RFC, and every truncation/reserved-FT error path. `.amr` files are read as a stream
   (frames before a bad one are kept; types 9–11 are skipped), so memory stays O(1) per frame.
+- **Damaged files**: after a frame of unknown type reading goes on at four headers in a row that
+  fit. 200 files damaged once (a header, 512 octets of noise or zeros, 517 octets missing): 98% of
+  the whole frames after the damage are read. Files cut at any octet give what they did before.
 
 opencore has no bandwidth-efficient mode and no `.amr` header handling; those are checked by
 round trip, hand-derived layouts and the conformance rows above.
@@ -275,8 +278,8 @@ other CRs (0031–0036) change the encoder only.
 
 **The one deliberate difference from TS 26.173:** NO_DATA frames are handled as before CR
 26.173-0027–0029, as opencore does: a NO_DATA frame during speech counts as DTX for the
-hangover logic at once, where the CR first waits for 8 frames without voice activity. The CR's
-rule is covered by a live patent (Nokia US 8090588, EP 2201565). It only changes the comfort
+hangover logic at once, where the CR first waits for 8 frames without voice activity. Nokia
+declared a patent for the CR's rule (US 8090588, EP 2201565). It only changes the comfort
 noise of the next SID_FIRST after NO_DATA frames that arrive mid-speech (frame loss signalled as
 NO_DATA). No vector has NO_DATA mid-speech (asserted by the conformance test).
 
@@ -317,7 +320,8 @@ interleaving/CRC/robust sorting): `amr-wb::rfc4867`. Oracles, all green:
   it fails if the decoder uses the SID's mode).
 - **Round trip** in both RTP packings (1–4 frames per packet), sizes vs opencore's tables,
   header layouts worked out by hand from the RFC, every truncation/reserved-FT error path.
-  Frame types 10–13 (reserved, size unknown) end a file and discard an RTP packet.
+  Frame types 10–13 (reserved, size unknown) discard an RTP packet; in a file, reading goes on at
+  four headers in a row that fit (200 damaged files: 98% of the whole frames after the damage).
 
 ### Fuzzing (`just fuzz wb_<target> [seconds]`)
 As amr-nb's (nightly-2026-11-01, ASan on the Rust side), 2026-11-15; `wb_decode_vs_ref` re-run on main 2026-11-18.

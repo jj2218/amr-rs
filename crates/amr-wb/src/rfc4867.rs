@@ -8,18 +8,6 @@
 //! a SID_FIRST frame's comfort-noise bits are written as zeros, as the TS 26.173 reference's
 //! `.awb` writer does (decoders don't use them).
 //! Frame type 14 is SPEECH_LOST, 15 NO_DATA; 10..=13 are reserved.
-//!
-//! ```
-//! use amr_wb::{Decoder, rfc4867};
-//! # let file = rfc4867::write_storage(&[rfc4867::Frame::no_data()]).unwrap();
-//! let mut dec = Decoder::new();
-//! let mut pcm = [0i16; 320];
-//! for f in rfc4867::read_storage(&file)? {
-//!     let f = f?; // frames before a bad one are still delivered
-//!     dec.decode_frame(&f, &mut pcm);
-//! }
-//! # Ok::<(), rfc4867::Error>(())
-//! ```
 
 use alloc::vec::Vec;
 
@@ -27,6 +15,10 @@ use crate::{MAX_SERIAL_SIZE, Mode, RxFrameType, SID_BITS, tables};
 
 /// Magic number that starts a single-channel `.awb` file.
 pub const STORAGE_MAGIC: &[u8; 9] = b"#!AMR-WB\n";
+
+/// The most octets a stored frame takes ([`frame_len`]), its header octet included: a buffer's size
+/// for reading a file or stream frame by frame. An RTP payload can be larger.
+pub const MAX_FRAME_LEN: usize = 61;
 
 const FT_SID: u8 = 9;
 const FT_SPEECH_LOST: u8 = 14;
@@ -80,7 +72,7 @@ pub enum Error {
     /// The data ends inside a header or frame.
     Truncated,
     /// Frame type 10..=13 (reserved; size unknown). RFC 4867 §4.3.2: discard the packet. In a
-    /// file, reading ends there.
+    /// file reading goes on: see [`read_storage`].
     UnsupportedFrameType(u8),
     /// Writing: a `SpeechProbablyDegraded` frame, or an RTP packet with no frames; neither
     /// has a packed form.
@@ -90,7 +82,7 @@ pub enum Error {
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Error::BadMagic => f.write_str("not a single-channel AMR-WB file (no #!AMR-WB header)"),
+            Error::BadMagic => f.write_str("not a single-channel AMR-WB file (no #!AMR-WB header; for AMR-NB files: crate amr-nb)"),
             Error::Truncated => f.write_str("data ends inside a header or frame"),
             Error::UnsupportedFrameType(ft) => write!(f, "unsupported AMR-WB frame type {ft}"),
             Error::NotPackable => f.write_str("frame has no RFC 4867 representation"),
@@ -101,28 +93,37 @@ impl core::fmt::Display for Error {
 impl core::error::Error for Error {}
 
 /// Reads a single-channel `.awb` file (magic, then one header octet + padded frame per frame)
-/// as a stream of frames. A truncated frame or a frame of unknown size (types 10..=13) ends
-/// the stream with its error.
+/// as a stream of frames. Files joined end to end (`cat a.awb b.awb`) read as one: a magic between
+/// two frames is skipped.
+///
+/// **Damaged files:** a frame of unknown size (types 10..=13) yields one error, and reading goes
+/// on where the next frames are: at four good frames' headers in a row, or at a magic. What lies
+/// between is lost, however long it was. A frame that runs past the end (a file cut short), or no
+/// such place, ends the stream with the error. Damage inside a frame can't be noticed: the format
+/// has no checksum.
 ///
 /// # Errors
 ///
 /// [`Error::BadMagic`] if `data` doesn't start with the magic; then per frame, as above.
 ///
 /// ```no_run
-/// use amr_wb::{Decoder, rfc4867};
+/// use amr_wb::{Decoder, L_FRAME, rfc4867};
 ///
 /// let file = std::fs::read("speech.awb")?;
 /// let mut dec = Decoder::new();
-/// let mut pcm = [0i16; 320];
+/// let mut pcm = [0i16; L_FRAME];
 /// for frame in rfc4867::read_storage(&file)? {
-///     let f = frame?; // truncated or reserved: the stream ends
-///     dec.decode_frame(&f, &mut pcm);
+///     let frame = frame.unwrap_or_else(|e| {
+///         eprintln!("concealed: {e}"); // `?` here would throw away all the audio
+///         rfc4867::Frame::no_data()
+///     });
+///     dec.decode_frame(&frame, &mut pcm);
 /// }
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn read_storage(data: &[u8]) -> Result<impl Iterator<Item = Result<Frame, Error>> + '_, Error> {
     let body = data.strip_prefix(STORAGE_MAGIC).ok_or(Error::BadMagic)?;
-    Ok(read_frames(body))
+    Ok(frames(body, true))
 }
 
 /// Reads the frames of a `.awb` file without its magic: one header octet + padded frame each, as
@@ -145,9 +146,18 @@ pub fn read_storage(data: &[u8]) -> Result<impl Iterator<Item = Result<Frame, Er
 /// # Ok::<(), rfc4867::Error>(())
 /// ```
 pub fn read_frames(data: &[u8]) -> impl Iterator<Item = Result<Frame, Error>> + '_ {
+    frames(data, false)
+}
+
+/// [`read_frames`]; `file`: skips a [`STORAGE_MAGIC`] between frames and [`resync`]s.
+fn frames(data: &[u8], file: bool) -> impl Iterator<Item = Result<Frame, Error>> + '_ {
     let mut r = BitReader { data, pos: 0 };
     let mut done = false;
     core::iter::from_fn(move || {
+        // (as a frame it would be one of type 4 with its padding bits set)
+        while file && !done && data[r.pos / 8..].starts_with(STORAGE_MAGIC) {
+            r.pos += 8 * STORAGE_MAGIC.len();
+        }
         if done || r.remaining() == 0 {
             return None;
         }
@@ -159,12 +169,42 @@ pub fn read_frames(data: &[u8]) -> impl Iterator<Item = Result<Frame, Error>> + 
             None => Err(Error::UnsupportedFrameType(ft)),
         };
         r.align();
-        done = matches!(res, Err(Error::Truncated)) || frame_bits(ft).is_none();
+        done = matches!(res, Err(Error::Truncated));
+        if frame_bits(ft).is_none() {
+            let next = if file { resync(data, r.pos / 8) } else { None };
+            done = next.is_none();
+            r.pos = next.map_or(r.pos, |n| 8 * n);
+        }
         Some(res)
     })
 }
 
-/// Writes a single-channel `.awb` file.
+/// Where a file's frames go on after damage, at `from` or later: a magic, or [`SYNC_HEADERS`]
+/// headers in a row, each where the one before says.
+fn resync(data: &[u8], from: usize) -> Option<usize> {
+    (from..data.len()).find(|&start| {
+        let mut p = start;
+        data[start..].starts_with(STORAGE_MAGIC)
+            || (0..SYNC_HEADERS).all(|_| {
+                let header = data.get(p).filter(|&&h| is_header(h));
+                p += header.and_then(|&h| frame_len(h)).unwrap_or(0);
+                header.is_some()
+            })
+    })
+}
+
+/// Four random octets pass [`is_header`] once in 207,000. One that happens to lead to a true header
+/// passes too: a single false frame (20 ms) where the damage is.
+const SYNC_HEADERS: usize = 4;
+
+/// A good frame's header as writers send it: a known type, padding bits zero, the quality bit
+/// set (without that a run of zeros would pass).
+fn is_header(h: u8) -> bool {
+    h & 0x87 == 4 && frame_bits(h >> 3).is_some()
+}
+
+/// Writes a single-channel `.awb` file. A long recording needs no `Vec` of all its frames: write
+/// [`STORAGE_MAGIC`], then [`write_frames`] of each frame as it is encoded.
 ///
 /// # Errors
 ///
@@ -205,6 +245,29 @@ pub fn frame_len(header: u8) -> Option<usize> {
 /// Reads one RTP payload: the codec mode request (`None` = no request; invalid values are
 /// ignored, RFC 4867 §4.3.1) and the frames, in order. The whole payload is validated first;
 /// octets after the last frame are ignored.
+///
+/// `packing` comes from the SDP: [`Packing::OctetAligned`] with `octet-align=1`, else
+/// [`Packing::BandwidthEfficient`]. The wrong one may give no error, only silence or noise. The RTP
+/// timestamp counts samples at 16000 Hz: 320 per frame. For a packet that didn't arrive, decode
+/// [`Frame::no_data()`](Frame::no_data) once per missing frame:
+///
+/// ```
+/// use amr_wb::{Decoder, L_FRAME, rfc4867::{self, Frame, Packing}};
+///
+/// # let payload = rfc4867::write_rtp(None, &[Frame::no_data()], Packing::OctetAligned)?;
+/// let mut dec = Decoder::new();
+/// let mut pcm = [0i16; L_FRAME];
+/// for packet in [Some(payload), None] {
+///     match &packet {
+///         Some(payload) => {
+///             let (_mode_request, frames) = rfc4867::read_rtp(payload, Packing::OctetAligned)?;
+///             frames.for_each(|f| dec.decode_frame(&f, &mut pcm));
+///         }
+///         None => dec.decode_frame(&Frame::no_data(), &mut pcm), // lost, or a DTX pause
+///     }
+/// }
+/// # Ok::<(), rfc4867::Error>(())
+/// ```
 ///
 /// # Errors
 ///
@@ -552,6 +615,8 @@ mod tests {
                         (None, chunk.iter().map(as_written).collect()),
                         "{packing:?}"
                     );
+                    let cut = rtp(&p[..p.len() - 1], packing);
+                    assert_eq!(cut, Err(Error::Truncated), "{packing:?}");
                 }
             }
         }
@@ -681,6 +746,139 @@ mod tests {
         assert_eq!(got, [Ok(a), Err(Error::Truncated)]);
     }
 
+    /// After damage reading goes on at four headers in a row or at a magic, and nowhere else.
+    #[test]
+    fn storage_resyncs() {
+        let mut g = Rng::new(4867);
+        let good = |g: &mut Rng, m| random_frame(g, SpeechGood, m);
+        let (a, b) = (good(&mut g, Mode::ALL[2]), good(&mut g, Mode::ALL[5]));
+        let body = |f: &[Frame]| write_frames(f).unwrap();
+        let bad = Err(Error::UnsupportedFrameType(13));
+        // an unknown type, then octets that are no header (the F bit set)
+        let junk = [&[13 << 3 | 4][..], &[0xff; 40]].concat();
+        let read = |parts: &[&[u8]]| -> Vec<_> {
+            let file = [STORAGE_MAGIC, &parts.concat()[..]].concat();
+            read_storage(&file).unwrap().collect()
+        };
+        let after = vec![b.clone(); 4];
+        let all: Vec<_> = [Ok(a.clone()), bad.clone()]
+            .into_iter()
+            .chain(after.iter().cloned().map(Ok))
+            .collect();
+        let first = body(std::slice::from_ref(&a));
+        assert_eq!(read(&[&first, &junk, &body(&after)]), all);
+        let few = [&first[..], &junk, &body(&after[1..])];
+        assert_eq!(read(&few), all[..2], "three headers");
+        let joined = [&first[..], &junk, STORAGE_MAGIC, &body(&after[3..])];
+        assert_eq!(read(&joined), all[..3], "a magic");
+        // a zeroed sector is no run of frames
+        let zeros = [&first[..], &junk[..1], &[0; 512], &body(&after)];
+        assert_eq!(read(&zeros), all, "zeros");
+        // not in a 3GP sample
+        let sample = [&junk[..], &body(&after)].concat();
+        assert_eq!(read_frames(&sample).collect::<Vec<_>>(), [bad]);
+    }
+
+    /// Files damaged once in their first half: nearly every whole frame is still read.
+    #[test]
+    fn damaged_files_keep_their_frames() {
+        let mut g = Rng::new(31);
+        let (mut whole, mut found, mut extra) = (0, 0, 0);
+        for round in 0..200 {
+            let mode = Mode::ALL[round % Mode::ALL.len()];
+            let sent: Vec<_> = (0..200)
+                .map(|_| random_frame(&mut g, SpeechGood, mode))
+                .collect();
+            let mut file = write_storage(&sent).unwrap();
+            let len = frame_len(file[STORAGE_MAGIC.len()]).unwrap();
+            let at = STORAGE_MAGIC.len() + len * (1 + g.u64() as usize % 99);
+            let hit = match round % 4 {
+                0 => {
+                    file[at] = g.u64() as u8; // a header
+                    1
+                }
+                1 => {
+                    file[at..at + 512].fill_with(|| g.u64() as u8);
+                    512
+                }
+                2 => {
+                    file[at..at + 512].fill(0);
+                    512
+                }
+                _ => {
+                    file.drain(at + 5..at + 5 + 512);
+                    5 + 512
+                }
+            };
+            let got: Vec<_> = read_storage(&file).unwrap().flatten().collect();
+            let before = (at - STORAGE_MAGIC.len()) / len;
+            let after = &sent[before + usize::div_ceil(hit, len)..];
+            let same = got.iter().rev().zip(after.iter().rev());
+            let n = same.take_while(|(x, y)| x == y).count();
+            assert_eq!(got[..before], sent[..before]);
+            (whole, found) = (whole + after.len(), found + n);
+            extra += got.len() - before - n;
+        }
+        assert!(found * 100 >= whole * 97, "{found} of {whole}");
+        assert!(extra < 200 * 20, "{extra} frames of noise");
+        println!("{found} of {whole} whole frames after the damage, {extra} false");
+    }
+
+    /// A file cut anywhere gives its whole frames, one error, and nothing made up.
+    #[test]
+    fn cut_files_gain_nothing() {
+        let mut g = Rng::new(32);
+        for round in 0..60 {
+            let mode = Mode::ALL[round % Mode::ALL.len()];
+            let sent: Vec<_> = (0..6)
+                .map(|_| random_frame(&mut g, SpeechGood, mode))
+                .collect();
+            let file = write_storage(&sent).unwrap();
+            let len = frame_len(file[STORAGE_MAGIC.len()]).unwrap();
+            for cut in STORAGE_MAGIC.len()..file.len() {
+                let n = (cut - STORAGE_MAGIC.len()) / len;
+                let part = !(cut - STORAGE_MAGIC.len()).is_multiple_of(len);
+                let mut want: Vec<_> = sent[..n].iter().cloned().map(Ok).collect();
+                want.extend(part.then_some(Err(Error::Truncated)));
+                let got: Vec<_> = read_storage(&file[..cut]).unwrap().collect();
+                assert_eq!(got, want, "{mode:?} cut {cut}");
+            }
+        }
+    }
+
+    /// `cat a b`: the second file's magic is skipped, also twice in a row and at the end.
+    #[test]
+    fn joined_files_read_as_one() {
+        let mut g = Rng::new(57);
+        let (a, b) = (all_kinds(&mut g), all_kinds(&mut g));
+        let (fa, fb) = (write_storage(&a).unwrap(), write_storage(&b).unwrap());
+        let want: Vec<_> = a.iter().chain(&b).map(as_written).collect();
+        for file in [
+            [&fa[..], &fb].concat(),
+            [&fa[..], STORAGE_MAGIC, &fb, STORAGE_MAGIC].concat(),
+        ] {
+            assert_eq!(storage(&file).unwrap(), want);
+        }
+        // a frame that starts like the magic is a frame
+        let frame = [&STORAGE_MAGIC[..STORAGE_MAGIC.len() - 1], &[0; 64]].concat();
+        let joined = [STORAGE_MAGIC, &frame[..]].concat();
+        let first = read_storage(&joined).unwrap().next();
+        assert_eq!(first, read_frames(&frame).next());
+        // not in a stream of frames, which has no magic
+        let bare = read_frames(STORAGE_MAGIC).next();
+        assert_eq!(bare, Some(Err(Error::Truncated)));
+    }
+
+    #[test]
+    fn sizes_and_rates() {
+        let most = (0..=255).filter_map(frame_len).max();
+        assert_eq!(most, Some(MAX_FRAME_LEN));
+        let rates = [
+            6600, 8850, 12_650, 14_250, 15_850, 18_250, 19_850, 23_050, 23_850,
+        ];
+        assert!(Mode::ALL.iter().map(|m| m.bit_rate()).eq(rates));
+    }
+
     /// `read_frames`/`write_frames` are the file without its magic; `frame_len` is what each
     /// frame takes there, for every header octet.
     #[test]
@@ -782,7 +980,6 @@ mod vs_ref {
     use super::tests::{all_kinds, as_written, storage};
     use super::*;
     use crate::testutil::Rng;
-    use ref26173_sys::with_ref;
 
     use ref26173_sys::{
         fclose, fwrite, refwb_Close_read_serial, refwb_Init_read_serial, refwb_Read_serial, rewind,
@@ -795,7 +992,7 @@ mod vs_ref {
     /// The frames of a storage body (no magic: `decoder.c` reads that itself).
     fn ref_read(body: &[u8]) -> Vec<RefFrame> {
         let mut out = Vec::new();
-        with_ref(|| unsafe {
+        unsafe {
             let fp = tmpfile();
             assert!(!fp.is_null());
             assert_eq!(fwrite(body.as_ptr().cast(), 1, body.len(), fp), body.len());
@@ -822,7 +1019,7 @@ mod vs_ref {
             }
             refwb_Close_read_serial(st);
             fclose(fp);
-        });
+        };
         out
     }
 

@@ -4,17 +4,16 @@
 //! Bit-exact ports of opencore-amr 0.1.6 (Apache-2.0) `enc/src/{dtx_enc,sid_sync}.cpp`.
 
 use super::lpc::{QPlsfState, q_plsf_3};
-use crate::basic_op::{Flag, MAX_16, MAX_32, MIN_16, add, l_add, neg_shr, sub};
+use crate::basic_op::{MAX_32, add, l_add, neg_shr, shl, sub};
 use crate::cnst::{CodecMode, L_FRAME, M};
+use crate::dtx::DTX_HIST_SIZE;
 use crate::gains::GcPredState;
-use crate::lpc::{lsf_lsp, lsp_lsf, reorder_lsf};
+use crate::lpc::{LSF_GAP, lsf_lsp, lsp_lsf, reorder_lsf};
 use crate::math::log2;
 use crate::tables::LSP_INIT_DATA;
 
-const DTX_HIST_SIZE: usize = 8;
 const DTX_HANG_CONST: i16 = 7;
 const DTX_ELAPSED_FRAMES_THRESH: i16 = 24 + 7 - 1;
-const LSF_GAP: i16 = 205;
 
 /// `dtx_encState`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,7 +55,6 @@ pub(crate) fn dtx_enc(
     q_st: &mut QPlsfState,
     pred_state: &mut GcPredState,
     ana: &mut [i16],
-    ov: &mut Flag,
 ) {
     // TS 26.073 (current): only when asked. (opencore, from an older version, also recomputes
     // while `log_en_index == 0`, i.e. after digital silence; the TS 26.074 vectors pass both.)
@@ -65,9 +63,9 @@ pub(crate) fn dtx_enc(
         let mut l_lsp = [0i32; M];
         for i in (0..DTX_HIST_SIZE).rev() {
             let temp = neg_shr(st.log_en_hist[i] as i32, 2) as i16;
-            log_en = add(log_en, temp, ov);
+            log_en = add(log_en, temp);
             for j in (0..M).rev() {
-                l_lsp[j] = l_add(l_lsp[j], st.lsp_hist[i * M + j] as i32, ov);
+                l_lsp[j] = l_add(l_lsp[j], st.lsp_hist[i * M + j] as i32);
             }
         }
         log_en = neg_shr(log_en as i32, 1) as i16;
@@ -80,15 +78,15 @@ pub(crate) fn dtx_enc(
         st.log_en_index = neg_shr(st.log_en_index as i32, 8) as i16;
         st.log_en_index = st.log_en_index.clamp(0, 63);
         log_en = ((st.log_en_index as i32) << 8) as i16;
-        log_en = sub(log_en, 11560, ov);
+        log_en = sub(log_en, 11560);
         log_en = log_en.clamp(-14436, 0);
         pred_state.past_qua_en = [log_en; 4];
         let log_en = ((5443 * log_en as i32) >> 15) as i16;
         pred_state.past_qua_en_mr122 = [log_en; 4];
         let mut lsf = [0i16; M];
-        lsp_lsf(&lsp, &mut lsf, M, ov);
-        reorder_lsf(&mut lsf, LSF_GAP, M, ov);
-        lsf_lsp(&lsf, &mut lsp, M, ov);
+        lsp_lsf(&lsp, &mut lsf, M);
+        reorder_lsf(&mut lsf, LSF_GAP, M);
+        lsf_lsp(&lsf, &mut lsp, M);
         let mut lsp_q = [0i16; M];
         q_plsf_3(
             q_st,
@@ -97,7 +95,6 @@ pub(crate) fn dtx_enc(
             &mut lsp_q,
             &mut st.lsp_index,
             &mut st.init_lsf_vq_index,
-            ov,
         );
     }
     ana[0] = st.init_lsf_vq_index;
@@ -106,7 +103,7 @@ pub(crate) fn dtx_enc(
 }
 
 /// `dtx_buffer`: stores the frame's LSPs and log energy in the DTX history.
-pub(crate) fn dtx_buffer(st: &mut DtxEncState, lsp_new: &[i16; M], speech: &[i16], ov: &mut Flag) {
+pub(crate) fn dtx_buffer(st: &mut DtxEncState, lsp_new: &[i16; M], speech: &[i16]) {
     st.hist_ptr += 1;
     if st.hist_ptr as usize == DTX_HIST_SIZE {
         st.hist_ptr = 0;
@@ -122,13 +119,7 @@ pub(crate) fn dtx_buffer(st: &mut DtxEncState, lsp_new: &[i16; M], speech: &[i16
         }
     }
     let (log_en_e, log_en_m) = log2(l_frame_en);
-    let l_temp = (log_en_e as i32) << 10;
-    let mut log_en = if l_temp != l_temp as i16 as i32 {
-        *ov = true;
-        if log_en_e > 0 { MAX_16 } else { MIN_16 }
-    } else {
-        l_temp as i16
-    };
+    let mut log_en = shl(log_en_e, 10);
     log_en = log_en.wrapping_add(log_en_m >> 5);
     log_en = log_en.wrapping_sub(8521);
     st.log_en_hist[st.hist_ptr as usize] = log_en >> 1;
@@ -140,9 +131,8 @@ pub(crate) fn tx_dtx_handler(
     st: &mut DtxEncState,
     vad_flag: bool,
     used_mode: &mut CodecMode,
-    ov: &mut Flag,
 ) -> bool {
-    st.dec_ana_elapsed_count = add(st.dec_ana_elapsed_count, 1, ov);
+    st.dec_ana_elapsed_count = add(st.dec_ana_elapsed_count, 1);
     if vad_flag {
         st.dtx_hangover_count = DTX_HANG_CONST;
         false
@@ -152,7 +142,7 @@ pub(crate) fn tx_dtx_handler(
         true
     } else {
         st.dtx_hangover_count -= 1;
-        if add(st.dec_ana_elapsed_count, st.dtx_hangover_count, ov) < DTX_ELAPSED_FRAMES_THRESH {
+        if add(st.dec_ana_elapsed_count, st.dtx_hangover_count) < DTX_ELAPSED_FRAMES_THRESH {
             *used_mode = CodecMode::MRDTX;
         }
         false

@@ -15,7 +15,7 @@ export RUSTFLAGS="-C target-feature=+avx2 --cfg oracle" CARGO_TARGET_DIR=target/
 tests=(
     "amr-nb:transpose8_is_the_transpose vq_subvec_sse2_is_the_lane_form syn_blocks_is_the_array_form residu_block_is_the_array_form pred_block_is_the_array_form dots4_is_the_array_form comp_corr_lags_is_the_array_form norm_lags_is_the_array_form"
     "amr-wb:oversamp_interpolate_matches_portable hist_terms_matches_direct_sum fir32_matches_portable phase_conv_matches_portable dots4_matches_portable norm_lags_matches_portable"
-    "lc3:dot_exact correlate_exact"
+    "lc3:dots_exact correlate_exact lanes_above_is_the_mask"
     "sample-rate:avx2_kernels_do_the_blocks"
 )
 rc=0

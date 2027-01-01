@@ -38,8 +38,8 @@ fn pitch_ol_vs_ref() {
             CodecMode::MR122 => (18, L_FRAME / 2),
             _ => (20, L_FRAME / 2),
         };
-        let (mut ov, mut o) = (false, 0);
-        let r = pitch_ol(&mut rv, mode, &buf, pit_min, l_frame, idx, dtx, &mut ov);
+        let mut o = 0;
+        let r = pitch_ol(&mut rv, mode, &buf, pit_min, l_frame, idx, dtx);
         let c = unsafe {
             c_pitch_ol(
                 (&raw mut cv).cast(),

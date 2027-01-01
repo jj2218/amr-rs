@@ -20,7 +20,6 @@
 //! its hot filters are SSE2 intrinsics already.
 #![allow(unsafe_code)] // the approved scope: calls into #[target_feature] copies, below
 
-use crate::basic_op::Flag;
 use crate::encoder::codebook::{self as cb, RrTm};
 use crate::encoder::gain_q::{
     mr475_search_portable, mr795_search_portable, qua_gain_exact_portable,
@@ -635,11 +634,11 @@ pub(crate) use crate::post::filt::syn_blocks_portable as syn_blocks;
 kernels! {
     /// `cor_h` into the 5-track modes' track-major layout (see `cor_h_tm_portable`): the AVX2
     /// copy keeps the multiply form of the sign scaling, the portable build the ±32767 form.
-    pub(crate) fn cor_h_tm(h: &[i16], sign: &[i16; cb::L_CODE], rr: &mut RrTm, ov: &mut Flag)
+    pub(crate) fn cor_h_tm(h: &[i16], sign: &[i16; cb::L_CODE], rr: &mut RrTm)
         = cb::cor_h_tm_portable::<5, 8, 8, true>, avx2 cb::cor_h_tm_portable::<5, 8, 8, false>;
     /// `cor_h_tm` for two blocks only (MR475/MR515's track pairs, see `cor_h_blocks_portable`).
     pub(crate) fn cor_h_blocks(h: &[i16], sign: &[i16; cb::L_CODE], rr: &mut RrTm,
-        blocks: &[[usize; 2]; 2], ov: &mut Flag) = cb::cor_h_blocks_portable;
+        blocks: &[[usize; 2]; 2]) = cb::cor_h_blocks_portable;
     /// MR122's pulse search (see `search_10i40_portable`; `Pair::best`'s i32 form with AVX2).
     pub(crate) fn search_10i40(dn: &[i16; cb::L_CODE], rr: &RrTm, ipos: &mut [i16; 10],
         pos_max: &[i16; 5], codvec: &mut [usize; 10])
@@ -647,7 +646,7 @@ kernels! {
     /// MR102's `cor_h` + pulse search (see `cor_h_search_8i40_portable`): rows of 10 lanes
     /// portable, 16 with AVX2.
     pub(crate) fn cor_h_search_8i40(h: &[i16], sign: &[i16; cb::L_CODE], dn: &[i16; cb::L_CODE],
-        ipos: &mut [i16; 8], pos_max: &[i16; 4], codvec: &mut [usize; 8], ov: &mut Flag)
+        ipos: &mut [i16; 8], pos_max: &[i16; 4], codvec: &mut [usize; 8])
         = cb::cor_h_search_8i40_portable::<10, true, false>,
         avx2 cb::cor_h_search_8i40_portable::<16, false, true>;
     /// The step-5 searches (see `search_2i40_portable`, `search_3i40_portable`,
@@ -661,8 +660,7 @@ kernels! {
     /// `cor_h_x`'s correlations (see `corr_hx_portable`).
     pub(crate) fn corr_hx(h: &[i16], x: &[i16]) -> [i32; cb::L_CODE] = cb::corr_hx_portable;
     /// The filtered codevector (see `filtered_code_portable`).
-    pub(crate) fn filtered_code(h: &[i16], codvec: &[usize], sign: &[i16], y: &mut [i16],
-        ov: &mut Flag) = cb::filtered_code_portable;
+    pub(crate) fn filtered_code(h: &[i16], codvec: &[usize], sign: &[i16], y: &mut [i16]) = cb::filtered_code_portable;
     /// `Convolve` (see `convolve_portable`).
     pub(crate) fn convolve(x: &[i16], h: &[i16], y: &mut [i16]) = convolve_portable;
     /// `Qua_gain`'s search without saturation (see `qua_gain_exact_portable`).

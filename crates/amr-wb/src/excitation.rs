@@ -441,27 +441,9 @@ const L_LTPHIST: usize = 5;
 const ONE_PER_3: i16 = 10923;
 const ONE_PER_LTPHIST: i16 = 6554;
 
-/// `Init_Lagconc`.
-pub(crate) fn init_lagconc(lag_hist: &mut [i16; L_LTPHIST]) {
-    lag_hist.fill(64);
-}
-
-/// The C's `insertion_sort` (ascending).
-fn insertion_sort(a: &mut [i16; L_LTPHIST]) {
-    for n in 0..L_LTPHIST {
-        let x = a[n];
-        let mut i = n as isize - 1;
-        while i >= 0 && x < a[i as usize] {
-            a[i as usize + 1] = a[i as usize];
-            i -= 1;
-        }
-        a[(i + 1) as usize] = x;
-    }
-}
-
 /// `lagconceal`: pitch lag for a bad frame from the lag and gain histories.
 pub(crate) fn lagconceal(
-    gain_hist: &[i16],
+    gain_hist: &[i16; L_LTPHIST],
     lag_hist: &[i16; L_LTPHIST],
     t0: &mut i16,
     old_t0: i16,
@@ -473,11 +455,11 @@ pub(crate) fn lagconceal(
     let last_lag = lag_hist[0];
     let min_lag = *lag_hist.iter().min().unwrap();
     let max_lag = *lag_hist.iter().max().unwrap();
-    let min_gain = *gain_hist[..L_LTPHIST].iter().min().unwrap();
+    let min_gain = *gain_hist.iter().min().unwrap();
     let lag_dif = sub_int16(max_lag, min_lag);
     let random_lag = |seed: &mut i16| {
         let mut h = *lag_hist;
-        insertion_sort(&mut h);
+        h.sort_unstable();
         let dif = sub_int16(h[4], h[2]).min(40);
         let d = noise_gen_amrwb(seed);
         let d2 = mult_int16(dif >> 1, d);
@@ -683,37 +665,11 @@ pub(crate) fn agc2_amr_wb(sig_in: &[i16], sig_out: &mut [i16]) {
     }
 }
 
-/// `median5`: the median of `x[c-2..=c+2]`.
-pub(crate) fn median5(x: &[i16], c: usize) -> i16 {
-    let (mut x1, mut x2, mut x3, mut x4, mut x5) = (x[c - 2], x[c - 1], x[c], x[c + 1], x[c + 2]);
-    if x2 < x1 {
-        core::mem::swap(&mut x1, &mut x2);
-    }
-    if x3 < x1 {
-        core::mem::swap(&mut x1, &mut x3);
-    }
-    if x4 < x1 {
-        core::mem::swap(&mut x1, &mut x4);
-    }
-    if x5 < x1 {
-        x5 = x1;
-    }
-    if x3 < x2 {
-        core::mem::swap(&mut x2, &mut x3);
-    }
-    if x4 < x2 {
-        core::mem::swap(&mut x2, &mut x4);
-    }
-    if x5 < x2 {
-        x5 = x2;
-    }
-    if x4 < x3 {
-        x3 = x4;
-    }
-    if x5 < x3 {
-        x3 = x5;
-    }
-    x3
+/// `median5`.
+pub(crate) fn median5(x: &[i16; 5]) -> i16 {
+    let mut v = *x;
+    v.sort_unstable();
+    v[2]
 }
 
 /// `simd::phase_conv` is `phase_conv_portable` with both impulse responses: sparse codes (as

@@ -150,12 +150,6 @@ pub(crate) static FIR_DOWN1: [i16; 120] = [
 /// `en_adjust` from `dtx.c`.
 pub(crate) static EN_ADJUST: [i16; 9] = [230, 179, 141, 128, 122, 115, 115, 115, 115];
 
-/// `hp400_b` from `hp400.c`.
-pub(crate) static HP400_B: [i16; 3] = [915, -1830, 915];
-
-/// `hp400_a` from `hp400.c`.
-pub(crate) static HP400_A: [i16; 3] = [16384, 29280, -14160];
-
 /// `hp_wsp_a` from `hp_wsp.c`.
 pub(crate) static HP_WSP_A: [i16; 4] = [8192, 21663, -19258, 5734];
 

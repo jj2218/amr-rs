@@ -7,8 +7,8 @@
 #![allow(clippy::needless_range_loop)] // index loops mirror the C code 1:1
 
 use crate::basic_op::{
-    Flag, add, l_add, l_extract, l_mac, l_msu, l_mult, l_shl, l_shr, l_shr_r, l_sub, mpy_32_16,
-    mult, neg_shr, negate, round, shl, sub,
+    add, l_add, l_extract, l_mac, l_msu, l_mult, l_shl, l_shr, l_shr_r, l_sub, mpy_32_16, mult,
+    neg_shr, negate, round, shl, sub,
 };
 use crate::tables::{
     DICO1_LSF_3, DICO1_LSF_5, DICO2_LSF_3, DICO2_LSF_5, DICO3_LSF_3, DICO3_LSF_5, DICO4_LSF_5,
@@ -18,7 +18,7 @@ use crate::tables::{
 
 pub(crate) use crate::cnst::{CodecMode, M, MP1};
 /// `LSF_GAP` in cnst.h.
-const LSF_GAP: i16 = 205;
+pub(crate) const LSF_GAP: i16 = 205;
 /// `LSP_PRED_FAC_MR122` in cnst.h.
 const LSP_PRED_FAC_MR122: i16 = 21299;
 /// `EXPCONST` in lsp_avg.h.
@@ -36,26 +36,26 @@ const MR795_1_SIZE: i16 = 512;
 
 /// `Lsf_lsp`: LSF (0..=16383) to LSP (cosine domain). Precondition: `lsf[i] >> 8` in 0..=63.
 /// TS 26.073's operators (the final `add` saturates; opencore wraps).
-pub(crate) fn lsf_lsp(lsf: &[i16], lsp: &mut [i16], m: usize, ov: &mut Flag) {
+pub(crate) fn lsf_lsp(lsf: &[i16], lsp: &mut [i16], m: usize) {
     for i in 0..m {
         let ind = (lsf[i] >> 8) as usize;
         let offset = lsf[i] & 0x00ff;
-        let l_tmp = l_mult(sub(TABLE[ind + 1], TABLE[ind], ov), offset, ov);
-        lsp[i] = add(TABLE[ind], l_shr(l_tmp, 9) as i16, ov);
+        let l_tmp = l_mult(sub(TABLE[ind + 1], TABLE[ind]), offset);
+        lsp[i] = add(TABLE[ind], l_shr(l_tmp, 9) as i16);
     }
 }
 
 /// `Lsp_lsf`: LSP (cosine domain) to LSF, with TS 26.073's saturating `sub`, `L_shl`, `round`
 /// and `add` (opencore wraps: different for LSPs at the -1 edge).
-pub(crate) fn lsp_lsf(lsp: &[i16], lsf: &mut [i16], m: usize, ov: &mut Flag) {
+pub(crate) fn lsp_lsf(lsp: &[i16], lsf: &mut [i16], m: usize) {
     let mut ind: usize = 63;
     for i in (0..m).rev() {
-        while sub(TABLE[ind], lsp[i], ov) < 0 {
+        while sub(TABLE[ind], lsp[i]) < 0 {
             ind -= 1;
         }
-        let l_tmp = l_mult(sub(lsp[i], TABLE[ind], ov), SLOPE[ind], ov);
-        let v = round(l_shl(l_tmp, 3), ov);
-        lsf[i] = add(v, shl((ind) as i16, 8, ov), ov);
+        let l_tmp = l_mult(sub(lsp[i], TABLE[ind]), SLOPE[ind]);
+        let v = round(l_shl(l_tmp, 3));
+        lsf[i] = add(v, shl((ind) as i16, 8));
     }
 }
 
@@ -64,13 +64,13 @@ pub(crate) fn lsp_lsf(lsp: &[i16], lsf: &mut [i16], m: usize, ov: &mut Flag) {
 // ---------------------------------------------------------------------------------------------
 
 /// `Reorder_lsf`: enforce a minimum distance between consecutive LSFs (saturating `add`).
-pub(crate) fn reorder_lsf(lsf: &mut [i16], min_dist: i16, n: usize, ov: &mut Flag) {
+pub(crate) fn reorder_lsf(lsf: &mut [i16], min_dist: i16, n: usize) {
     let mut lsf_min = min_dist;
     for v in lsf.iter_mut().take(n) {
-        if sub(*v, lsf_min, ov) < 0 {
+        if sub(*v, lsf_min) < 0 {
             *v = lsf_min;
         }
-        lsf_min = add(*v, min_dist, ov);
+        lsf_min = add(*v, min_dist);
     }
 }
 
@@ -80,9 +80,9 @@ pub(crate) fn reorder_lsf(lsf: &mut [i16], min_dist: i16, n: usize, ov: &mut Fla
 
 /// `Get_lsp_pol`: the polynomial F1(z) or F2(z) from every second LSP, TS 26.073's operators
 /// (`Mpy_32_16`, saturating `L_shl`, `L_add`, `L_sub`, `L_msu`; opencore wraps).
-fn get_lsp_pol(lsp: &[i16], f: &mut [i32; 6], ov: &mut Flag) {
+fn get_lsp_pol(lsp: &[i16], f: &mut [i32; 6]) {
     if !get_lsp_pol_fast(lsp, f) {
-        get_lsp_pol_exact(lsp, f, ov);
+        get_lsp_pol_exact(lsp, f);
     }
 }
 
@@ -117,42 +117,42 @@ fn get_lsp_pol_fast(lsp: &[i16], f: &mut [i32; 6]) -> bool {
 
 /// `Get_lsp_pol` as TS 26.073's operator chain: `get_lsp_pol`'s fallback.
 #[cold]
-fn get_lsp_pol_exact(lsp: &[i16], f: &mut [i32; 6], ov: &mut Flag) {
+fn get_lsp_pol_exact(lsp: &[i16], f: &mut [i32; 6]) {
     let mut l = 0usize;
-    f[0] = l_mult(4096, 2048, ov);
-    f[1] = l_msu(0, lsp[l], 512, ov);
+    f[0] = l_mult(4096, 2048);
+    f[1] = l_msu(0, lsp[l], 512);
     l += 2;
     let mut fi = 2usize;
     for i in 2..=5usize {
         f[fi] = f[fi - 2];
         for _ in 1..i {
             let (hi, lo) = l_extract(f[fi - 1]);
-            let t0 = l_shl(mpy_32_16(hi, lo, lsp[l], ov), 1);
-            f[fi] = l_add(f[fi], f[fi - 2], ov);
-            f[fi] = l_sub(f[fi], t0, ov);
+            let t0 = l_shl(mpy_32_16(hi, lo, lsp[l]), 1);
+            f[fi] = l_add(f[fi], f[fi - 2]);
+            f[fi] = l_sub(f[fi], t0);
             fi -= 1;
         }
-        f[fi] = l_msu(f[fi], lsp[l], 512, ov);
+        f[fi] = l_msu(f[fi], lsp[l], 512);
         fi += i;
         l += 2;
     }
 }
 
 /// `Lsp_Az`: LSPs (`M` values) to LPC coefficients `a[0..=M]` (Q12).
-pub(crate) fn lsp_az(lsp: &[i16], a: &mut [i16], ov: &mut Flag) {
+pub(crate) fn lsp_az(lsp: &[i16], a: &mut [i16]) {
     let mut f1 = [0i32; 6];
     let mut f2 = [0i32; 6];
-    get_lsp_pol(&lsp[0..], &mut f1, ov);
-    get_lsp_pol(&lsp[1..], &mut f2, ov);
+    get_lsp_pol(&lsp[0..], &mut f1);
+    get_lsp_pol(&lsp[1..], &mut f2);
     for i in (1..=5usize).rev() {
-        f1[i] = l_add(f1[i], f1[i - 1], ov);
-        f2[i] = l_sub(f2[i], f2[i - 1], ov);
+        f1[i] = l_add(f1[i], f1[i - 1]);
+        f2[i] = l_sub(f2[i], f2[i - 1]);
     }
     a[0] = 4096;
     let mut j = 10usize;
     for i in 1..=5usize {
-        a[i] = l_shr_r(l_add(f1[i], f2[i], ov), 13) as i16;
-        a[j] = l_shr_r(l_sub(f1[i], f2[i], ov), 13) as i16;
+        a[i] = l_shr_r(l_add(f1[i], f2[i]), 13) as i16;
+        a[j] = l_shr_r(l_sub(f1[i], f2[i]), 13) as i16;
         j -= 1;
     }
 }
@@ -170,35 +170,23 @@ fn half_sum(a: &[i16], b: &[i16], out: &mut [i16; M]) {
 
 /// `Int_lpc_1and3`: interpolated A(z) for subframes 1 and 3, quantised for 2 and 4.
 /// `az` holds 4 * MP1 coefficients.
-pub(crate) fn int_lpc_1and3(
-    lsp_old: &[i16],
-    lsp_mid: &[i16],
-    lsp_new: &[i16],
-    az: &mut [i16],
-    ov: &mut Flag,
-) {
+pub(crate) fn int_lpc_1and3(lsp_old: &[i16], lsp_mid: &[i16], lsp_new: &[i16], az: &mut [i16]) {
     let mut lsp = [0i16; M];
     half_sum(lsp_old, lsp_mid, &mut lsp);
-    lsp_az(&lsp, &mut az[0..], ov);
-    lsp_az(lsp_mid, &mut az[MP1..], ov);
+    lsp_az(&lsp, &mut az[0..]);
+    lsp_az(lsp_mid, &mut az[MP1..]);
     half_sum(lsp_mid, lsp_new, &mut lsp);
-    lsp_az(&lsp, &mut az[2 * MP1..], ov);
-    lsp_az(lsp_new, &mut az[3 * MP1..], ov);
+    lsp_az(&lsp, &mut az[2 * MP1..]);
+    lsp_az(lsp_new, &mut az[3 * MP1..]);
 }
 
 /// `Int_lpc_1and3_2`: only the interpolated A(z) for subframes 1 and 3 (at `az[0]`, `az[2*MP1]`).
-pub(crate) fn int_lpc_1and3_2(
-    lsp_old: &[i16],
-    lsp_mid: &[i16],
-    lsp_new: &[i16],
-    az: &mut [i16],
-    ov: &mut Flag,
-) {
+pub(crate) fn int_lpc_1and3_2(lsp_old: &[i16], lsp_mid: &[i16], lsp_new: &[i16], az: &mut [i16]) {
     let mut lsp = [0i16; M];
     half_sum(lsp_old, lsp_mid, &mut lsp);
-    lsp_az(&lsp, &mut az[0..], ov);
+    lsp_az(&lsp, &mut az[0..]);
     half_sum(lsp_mid, lsp_new, &mut lsp);
-    lsp_az(&lsp, &mut az[2 * MP1..], ov);
+    lsp_az(&lsp, &mut az[2 * MP1..]);
 }
 
 /// The three interpolated LSP vectors of `Int_lpc_1to3{,_2}` (weights 3/4+1/4, 1/2+1/2, 1/4+3/4).
@@ -219,21 +207,21 @@ fn int_1to3_step(lsp_old: &[i16], lsp_new: &[i16], step: usize, lsp: &mut [i16; 
 }
 
 /// `Int_lpc_1to3`: interpolated A(z) for subframes 1..3, quantised for subframe 4.
-pub(crate) fn int_lpc_1to3(lsp_old: &[i16], lsp_new: &[i16], az: &mut [i16], ov: &mut Flag) {
+pub(crate) fn int_lpc_1to3(lsp_old: &[i16], lsp_new: &[i16], az: &mut [i16]) {
     let mut lsp = [0i16; M];
     for step in 0..3 {
         int_1to3_step(lsp_old, lsp_new, step, &mut lsp);
-        lsp_az(&lsp, &mut az[step * MP1..], ov);
+        lsp_az(&lsp, &mut az[step * MP1..]);
     }
-    lsp_az(lsp_new, &mut az[3 * MP1..], ov);
+    lsp_az(lsp_new, &mut az[3 * MP1..]);
 }
 
 /// `Int_lpc_1to3_2`: interpolated A(z) for subframes 1..3 only.
-pub(crate) fn int_lpc_1to3_2(lsp_old: &[i16], lsp_new: &[i16], az: &mut [i16], ov: &mut Flag) {
+pub(crate) fn int_lpc_1to3_2(lsp_old: &[i16], lsp_new: &[i16], az: &mut [i16]) {
     let mut lsp = [0i16; M];
     for step in 0..3 {
         int_1to3_step(lsp_old, lsp_new, step, &mut lsp);
-        lsp_az(&lsp, &mut az[step * MP1..], ov);
+        lsp_az(&lsp, &mut az[step * MP1..]);
     }
 }
 
@@ -242,19 +230,13 @@ pub(crate) fn int_lpc_1to3_2(lsp_old: &[i16], lsp_new: &[i16], az: &mut [i16], o
 // ---------------------------------------------------------------------------------------------
 
 /// `Int_lsf`: LSF interpolation for subframe start `i_subfr` (0, 40, 80, 120; others: no-op).
-pub(crate) fn int_lsf(
-    lsf_old: &[i16],
-    lsf_new: &[i16],
-    i_subfr: i16,
-    lsf_out: &mut [i16],
-    ov: &mut Flag,
-) {
+pub(crate) fn int_lsf(lsf_old: &[i16], lsf_new: &[i16], i_subfr: i16, lsf_out: &mut [i16]) {
     match i_subfr {
         0 => {
             for i in (0..M).rev() {
                 let temp1 = neg_shr(lsf_old[i] as i32, 2) as i16;
                 let temp2 = neg_shr(lsf_new[i] as i32, 2) as i16;
-                lsf_out[i] = add(lsf_old[i].wrapping_sub(temp1), temp2, ov);
+                lsf_out[i] = add(lsf_old[i].wrapping_sub(temp1), temp2);
             }
         }
         40 => {
@@ -268,7 +250,7 @@ pub(crate) fn int_lsf(
             for i in (0..M).rev() {
                 let temp1 = neg_shr(lsf_old[i] as i32, 2) as i16;
                 let temp2 = neg_shr(lsf_new[i] as i32, 2) as i16;
-                lsf_out[i] = add(temp1, lsf_new[i].wrapping_sub(temp2), ov);
+                lsf_out[i] = add(temp1, lsf_new[i].wrapping_sub(temp2));
             }
         }
         120 => {
@@ -285,7 +267,7 @@ pub(crate) fn int_lsf(
 // ---------------------------------------------------------------------------------------------
 
 /// `D_plsfState`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DPlsfState {
     /// Past quantised prediction residual.
     pub past_r_q: [i16; M],
@@ -293,11 +275,12 @@ pub(crate) struct DPlsfState {
     pub past_lsf_q: [i16; M],
 }
 
-impl DPlsfState {
-    /// `D_plsf_reset` (with `mean_lsf_5`, as the decoder passes it).
-    pub(crate) fn reset(&mut self) {
-        self.past_r_q = [0; M];
-        self.past_lsf_q = MEAN_LSF_5;
+impl Default for DPlsfState {
+    fn default() -> Self {
+        Self {
+            past_r_q: [0; M],
+            past_lsf_q: MEAN_LSF_5,
+        }
     }
 }
 
@@ -314,7 +297,6 @@ pub(crate) fn d_plsf_3(
     bfi: i16,
     indice: &[i16],
     lsp1_q: &mut [i16],
-    ov: &mut Flag,
 ) {
     const ALPHA: i16 = 29491;
     const ONE_ALPHA: i16 = 3277;
@@ -323,20 +305,20 @@ pub(crate) fn d_plsf_3(
 
     if bfi != 0 {
         for i in 0..M {
-            let temp = mult(st.past_lsf_q[i], ALPHA, ov);
-            let index = mult(MEAN_LSF_3[i], ONE_ALPHA, ov);
-            lsf1_q[i] = add(index, temp, ov);
+            let temp = mult(st.past_lsf_q[i], ALPHA);
+            let index = mult(MEAN_LSF_3[i], ONE_ALPHA);
+            lsf1_q[i] = add(index, temp);
         }
         if mode != CodecMode::MRDTX {
             for i in 0..M {
-                let mut temp = mult(st.past_r_q[i], PRED_FAC_3[i], ov);
-                temp = add(MEAN_LSF_3[i], temp, ov);
-                st.past_r_q[i] = sub(lsf1_q[i], temp, ov);
+                let mut temp = mult(st.past_r_q[i], PRED_FAC_3[i]);
+                temp = add(MEAN_LSF_3[i], temp);
+                st.past_r_q[i] = sub(lsf1_q[i], temp);
             }
         } else {
             for i in 0..M {
-                let temp = add(MEAN_LSF_3[i], st.past_r_q[i], ov);
-                st.past_r_q[i] = sub(lsf1_q[i], temp, ov);
+                let temp = add(MEAN_LSF_3[i], st.past_r_q[i]);
+                st.past_r_q[i] = sub(lsf1_q[i], temp);
             }
         }
     } else {
@@ -395,23 +377,23 @@ pub(crate) fn d_plsf_3(
 
         if mode != CodecMode::MRDTX {
             for i in 0..M {
-                let mut temp = mult(st.past_r_q[i], PRED_FAC_3[i], ov);
-                temp = add(MEAN_LSF_3[i], temp, ov);
-                lsf1_q[i] = add(lsf1_r[i], temp, ov);
+                let mut temp = mult(st.past_r_q[i], PRED_FAC_3[i]);
+                temp = add(MEAN_LSF_3[i], temp);
+                lsf1_q[i] = add(lsf1_r[i], temp);
                 st.past_r_q[i] = lsf1_r[i];
             }
         } else {
             for i in 0..M {
-                let temp = add(MEAN_LSF_3[i], st.past_r_q[i], ov);
-                lsf1_q[i] = add(lsf1_r[i], temp, ov);
+                let temp = add(MEAN_LSF_3[i], st.past_r_q[i]);
+                lsf1_q[i] = add(lsf1_r[i], temp);
                 st.past_r_q[i] = lsf1_r[i];
             }
         }
     }
 
-    reorder_lsf(&mut lsf1_q, LSF_GAP, M, ov);
+    reorder_lsf(&mut lsf1_q, LSF_GAP, M);
     st.past_lsf_q = lsf1_q;
-    lsf_lsp(&lsf1_q, lsp1_q, M, ov);
+    lsf_lsp(&lsf1_q, lsp1_q, M);
 }
 
 /// `D_plsf_5`: decode the 5 split-VQ LSF indices of MR122 into two LSP vectors.
@@ -421,7 +403,6 @@ pub(crate) fn d_plsf_5(
     indice: &[i16],
     lsp1_q: &mut [i16],
     lsp2_q: &mut [i16],
-    ov: &mut Flag,
 ) {
     const ALPHA: i32 = 31128;
     const ONE_ALPHA: i32 = 1639;
@@ -434,24 +415,24 @@ pub(crate) fn d_plsf_5(
         for i in 0..M {
             let temp = ((st.past_lsf_q[i] as i32 * ALPHA) >> 15) as i16;
             let sign = ((MEAN_LSF_5[i] as i32 * ONE_ALPHA) >> 15) as i16;
-            lsf1_q[i] = add(sign, temp, ov);
+            lsf1_q[i] = add(sign, temp);
             lsf2_q[i] = lsf1_q[i];
             let temp = ((st.past_r_q[i] as i32 * LSP_PRED_FAC_MR122 as i32) >> 15) as i16;
-            let temp = add(MEAN_LSF_5[i], temp, ov);
-            st.past_r_q[i] = sub(lsf2_q[i], temp, ov);
+            let temp = add(MEAN_LSF_5[i], temp);
+            st.past_r_q[i] = sub(lsf2_q[i], temp);
         }
     } else {
-        let p = shl(indice[0], 2, ov) as usize;
+        let p = shl(indice[0], 2) as usize;
         let d = &DICO1_LSF_5[p..p + 4];
         (lsf1_r[0], lsf1_r[1], lsf2_r[0], lsf2_r[1]) = (d[0], d[1], d[2], d[3]);
 
-        let p = shl(indice[1], 2, ov) as usize;
+        let p = shl(indice[1], 2) as usize;
         let d = &DICO2_LSF_5[p..p + 4];
         (lsf1_r[2], lsf1_r[3], lsf2_r[2], lsf2_r[3]) = (d[0], d[1], d[2], d[3]);
 
         let sign = indice[2] & 1;
         let i = neg_shr(indice[2] as i32, 1) as i16;
-        let p = shl(i, 2, ov) as usize;
+        let p = shl(i, 2) as usize;
         let d = &DICO3_LSF_5[p..p + 4];
         if sign == 0 {
             (lsf1_r[4], lsf1_r[5], lsf2_r[4], lsf2_r[5]) = (d[0], d[1], d[2], d[3]);
@@ -462,28 +443,28 @@ pub(crate) fn d_plsf_5(
             lsf2_r[5] = negate(d[3]);
         }
 
-        let p = shl(indice[3], 2, ov) as usize;
+        let p = shl(indice[3], 2) as usize;
         let d = &DICO4_LSF_5[p..p + 4];
         (lsf1_r[6], lsf1_r[7], lsf2_r[6], lsf2_r[7]) = (d[0], d[1], d[2], d[3]);
 
-        let p = shl(indice[4], 2, ov) as usize;
+        let p = shl(indice[4], 2) as usize;
         let d = &DICO5_LSF_5[p..p + 4];
         (lsf1_r[8], lsf1_r[9], lsf2_r[8], lsf2_r[9]) = (d[0], d[1], d[2], d[3]);
 
         for i in 0..M {
-            let mut temp = mult(st.past_r_q[i], LSP_PRED_FAC_MR122, ov);
-            temp = add(MEAN_LSF_5[i], temp, ov);
-            lsf1_q[i] = add(lsf1_r[i], temp, ov);
-            lsf2_q[i] = add(lsf2_r[i], temp, ov);
+            let mut temp = mult(st.past_r_q[i], LSP_PRED_FAC_MR122);
+            temp = add(MEAN_LSF_5[i], temp);
+            lsf1_q[i] = add(lsf1_r[i], temp);
+            lsf2_q[i] = add(lsf2_r[i], temp);
             st.past_r_q[i] = lsf2_r[i];
         }
     }
 
-    reorder_lsf(&mut lsf1_q, LSF_GAP, M, ov);
-    reorder_lsf(&mut lsf2_q, LSF_GAP, M, ov);
+    reorder_lsf(&mut lsf1_q, LSF_GAP, M);
+    reorder_lsf(&mut lsf2_q, LSF_GAP, M);
     st.past_lsf_q = lsf2_q;
-    lsf_lsp(&lsf1_q, lsp1_q, M, ov);
-    lsf_lsp(&lsf2_q, lsp2_q, M, ov);
+    lsf_lsp(&lsf1_q, lsp1_q, M);
+    lsf_lsp(&lsf2_q, lsp2_q, M);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -491,26 +472,27 @@ pub(crate) fn d_plsf_5(
 // ---------------------------------------------------------------------------------------------
 
 /// `lsp_avgState`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LspAvgState {
     /// Averaged LSPs (`lsp_meanSave`).
     pub lsp_mean_save: [i16; M],
 }
 
-impl LspAvgState {
-    /// `lsp_avg_reset` (with `mean_lsf_5`, as the decoder passes it).
-    pub(crate) fn reset(&mut self) {
-        self.lsp_mean_save = MEAN_LSF_5;
+impl Default for LspAvgState {
+    fn default() -> Self {
+        Self {
+            lsp_mean_save: MEAN_LSF_5,
+        }
     }
 }
 
 /// `lsp_avg`: first-order recursive average of the LSPs.
-pub(crate) fn lsp_avg(st: &mut LspAvgState, lsp: &[i16], ov: &mut Flag) {
+pub(crate) fn lsp_avg(st: &mut LspAvgState, lsp: &[i16]) {
     for i in 0..M {
         let mut l_tmp = (st.lsp_mean_save[i] as i32) << 16;
-        l_tmp = l_msu(l_tmp, EXPCONST, st.lsp_mean_save[i], ov);
-        l_tmp = l_mac(l_tmp, EXPCONST, lsp[i], ov);
-        st.lsp_mean_save[i] = round(l_tmp, ov);
+        l_tmp = l_msu(l_tmp, EXPCONST, st.lsp_mean_save[i]);
+        l_tmp = l_mac(l_tmp, EXPCONST, lsp[i]);
+        st.lsp_mean_save[i] = round(l_tmp);
     }
 }
 
@@ -649,7 +631,7 @@ mod vs_ref {
         let mut lsf = rand_lsf(g);
         lsf.sort();
         let mut lsp = [0i16; M];
-        lsf_lsp(&lsf, &mut lsp, M, &mut false);
+        lsf_lsp(&lsf, &mut lsp, M);
         lsp
     }
 
@@ -659,10 +641,10 @@ mod vs_ref {
         for _ in 0..N {
             let lsf = rand_lsf(&mut g);
             let (mut r, mut c) = ([0i16; M], [0i16; M]);
-            let (mut ro, mut co) = (false, 0);
-            lsf_lsp(&lsf, &mut r, M, &mut ro);
+            let (_ro, mut co) = (false, 0);
+            lsf_lsp(&lsf, &mut r, M);
             unsafe { Lsf_lsp(lsf.as_ptr(), c.as_mut_ptr(), M as i16, &mut co) };
-            assert_eq!((r, ro), (c, ro), "Lsf_lsp({lsf:?})");
+            assert_eq!((r), (c), "Lsf_lsp({lsf:?})");
 
             // Lsp_lsf accepts any Word16 input (table[0] == 32767 stops the search).
             let mut lsp = [0i16; M];
@@ -672,9 +654,9 @@ mod vs_ref {
                 lsp.iter_mut().for_each(|v| *v = g.i16());
             }
             let (mut r, mut c) = ([0i16; M], [0i16; M]);
-            lsp_lsf(&lsp, &mut r, M, &mut ro);
+            lsp_lsf(&lsp, &mut r, M);
             unsafe { Lsp_lsf(lsp.as_ptr(), c.as_mut_ptr(), M as i16, &mut co) };
-            assert_eq!((r, ro), (c, ro), "Lsp_lsf({lsp:?})");
+            assert_eq!((r), (c), "Lsp_lsf({lsp:?})");
         }
     }
 
@@ -694,10 +676,10 @@ mod vs_ref {
                 _ => (g.u64() % 1024) as i16,
             };
             let n = (g.u64() % (M as u64 + 1)) as usize;
-            let (mut ro, mut co) = (false, 0);
-            reorder_lsf(&mut r, min_dist, n, &mut ro);
+            let (_ro, mut co) = (false, 0);
+            reorder_lsf(&mut r, min_dist, n);
             unsafe { Reorder_lsf(c.as_mut_ptr(), min_dist, n as i16, &mut co) };
-            assert_eq!((r, ro), (c, ro), "Reorder_lsf(min_dist={min_dist}, n={n})");
+            assert_eq!((r), (c), "Reorder_lsf(min_dist={min_dist}, n={n})");
         }
     }
 
@@ -712,10 +694,10 @@ mod vs_ref {
                 rand_lsp(&mut g)
             };
             let (mut r, mut c) = ([0x5555i16; MP1 + 1], [0x5555i16; MP1 + 1]);
-            let (mut ro, mut co) = (false, 0);
-            lsp_az(&lsp, &mut r, &mut ro);
+            let (_ro, mut co) = (false, 0);
+            lsp_az(&lsp, &mut r);
             unsafe { Lsp_Az(lsp.as_ptr(), c.as_mut_ptr(), &mut co) };
-            assert_eq!((r, ro), (c, ro), "Lsp_Az({lsp:?})");
+            assert_eq!((r), (c), "Lsp_Az({lsp:?})");
         }
     }
 
@@ -726,8 +708,8 @@ mod vs_ref {
             let (old, mid, new) = (rand_lsp(&mut g), rand_lsp(&mut g), rand_lsp(&mut g));
             let fresh = || ([0x5555i16; 4 * MP1], [0x5555i16; 4 * MP1], false, 0i32);
 
-            let (mut r, mut c, mut ro, mut co) = fresh();
-            int_lpc_1and3(&old, &mid, &new, &mut r, &mut ro);
+            let (mut r, mut c, _ro, mut co) = fresh();
+            int_lpc_1and3(&old, &mid, &new, &mut r);
             unsafe {
                 Int_lpc_1and3(
                     old.as_ptr(),
@@ -737,10 +719,10 @@ mod vs_ref {
                     &mut co,
                 )
             };
-            assert_eq!((r, ro), (c, ro), "Int_lpc_1and3");
+            assert_eq!((r), (c), "Int_lpc_1and3");
 
-            let (mut r, mut c, mut ro, mut co) = fresh();
-            int_lpc_1and3_2(&old, &mid, &new, &mut r, &mut ro);
+            let (mut r, mut c, _ro, mut co) = fresh();
+            int_lpc_1and3_2(&old, &mid, &new, &mut r);
             unsafe {
                 Int_lpc_1and3_2(
                     old.as_ptr(),
@@ -750,17 +732,17 @@ mod vs_ref {
                     &mut co,
                 )
             };
-            assert_eq!((r, ro), (c, ro), "Int_lpc_1and3_2");
+            assert_eq!((r), (c), "Int_lpc_1and3_2");
 
-            let (mut r, mut c, mut ro, mut co) = fresh();
-            int_lpc_1to3(&old, &new, &mut r, &mut ro);
+            let (mut r, mut c, _ro, mut co) = fresh();
+            int_lpc_1to3(&old, &new, &mut r);
             unsafe { Int_lpc_1to3(old.as_ptr(), new.as_ptr(), c.as_mut_ptr(), &mut co) };
-            assert_eq!((r, ro), (c, ro), "Int_lpc_1to3");
+            assert_eq!((r), (c), "Int_lpc_1to3");
 
-            let (mut r, mut c, mut ro, mut co) = fresh();
-            int_lpc_1to3_2(&old, &new, &mut r, &mut ro);
+            let (mut r, mut c, _ro, mut co) = fresh();
+            int_lpc_1to3_2(&old, &new, &mut r);
             unsafe { Int_lpc_1to3_2(old.as_ptr(), new.as_ptr(), c.as_mut_ptr(), &mut co) };
-            assert_eq!((r, ro), (c, ro), "Int_lpc_1to3_2");
+            assert_eq!((r), (c), "Int_lpc_1to3_2");
         }
     }
 
@@ -777,10 +759,10 @@ mod vs_ref {
             }
             let i_subfr = [0, 40, 80, 120, 20, -40, 160][(g.u64() % 7) as usize];
             let (mut r, mut c) = ([0x5555i16; M], [0x5555i16; M]);
-            let (mut ro, mut co) = (false, 0);
-            int_lsf(&old, &new, i_subfr, &mut r, &mut ro);
+            let (_ro, mut co) = (false, 0);
+            int_lsf(&old, &new, i_subfr, &mut r);
             unsafe { Int_lsf(old.as_ptr(), new.as_ptr(), i_subfr, c.as_mut_ptr(), &mut co) };
-            assert_eq!((r, ro), (c, ro), "Int_lsf(i_subfr={i_subfr})");
+            assert_eq!((r), (c), "Int_lsf(i_subfr={i_subfr})");
         }
     }
 
@@ -800,7 +782,7 @@ mod vs_ref {
                 past_lsf_q: r.past_lsf_q,
             };
             if g.u64().is_multiple_of(2) {
-                r.reset();
+                r = Default::default();
                 let ret = unsafe { D_plsf_reset(&mut c) };
                 assert_eq!(ret, 0);
             } else {
@@ -819,7 +801,6 @@ mod vs_ref {
         for seq in 0..200 {
             let mut r = DPlsfState::default();
             let mut c = CDPlsfState::default();
-            r.reset();
             unsafe { D_plsf_reset(&mut c) };
             if seq % 2 == 1 {
                 let index = (g.u64() % 8) as i16;
@@ -845,8 +826,8 @@ mod vs_ref {
                 };
                 let indice: [i16; 3] = std::array::from_fn(|k| (g.u64() % (1 << bits[k])) as i16);
                 let (mut rl, mut cl) = ([0i16; M], [0i16; M]);
-                let (mut ro, mut co) = (false, 0);
-                d_plsf_3(&mut r, mode, bfi, &indice, &mut rl, &mut ro);
+                let (_ro, mut co) = (false, 0);
+                d_plsf_3(&mut r, mode, bfi, &indice, &mut rl);
                 unsafe {
                     D_plsf_3(
                         &mut c,
@@ -858,8 +839,8 @@ mod vs_ref {
                     )
                 };
                 assert_eq!(
-                    (rl, ro),
-                    (cl, ro),
+                    (rl),
+                    (cl),
                     "D_plsf_3 seq {seq} call {call} mode {mode:?} bfi {bfi} {indice:?}"
                 );
                 assert!(same_state(&r, &c), "D_plsf_3 state seq {seq} call {call}");
@@ -878,7 +859,6 @@ mod vs_ref {
         for seq in 0..200 {
             let mut r = DPlsfState::default();
             let mut c = CDPlsfState::default();
-            r.reset();
             unsafe { D_plsf_reset(&mut c) };
             for call in 0..1000 {
                 let bfi = i16::from(g.u64().is_multiple_of(5) || (call / 50) % 7 == 3);
@@ -891,8 +871,8 @@ mod vs_ref {
                     (g.u64() % 64) as i16,
                 ];
                 let (mut r1, mut r2, mut c1, mut c2) = ([0i16; M], [0i16; M], [0i16; M], [0i16; M]);
-                let (mut ro, mut co) = (false, 0);
-                d_plsf_5(&mut r, bfi, &indice, &mut r1, &mut r2, &mut ro);
+                let (_ro, mut co) = (false, 0);
+                d_plsf_5(&mut r, bfi, &indice, &mut r1, &mut r2);
                 unsafe {
                     D_plsf_5(
                         &mut c,
@@ -904,8 +884,8 @@ mod vs_ref {
                     )
                 };
                 assert_eq!(
-                    (r1, r2, ro),
-                    (c1, c2, ro),
+                    (r1, r2),
+                    (c1, c2),
                     "D_plsf_5 seq {seq} call {call} bfi {bfi} {indice:?}"
                 );
                 assert!(same_state(&r, &c), "D_plsf_5 state seq {seq} call {call}");
@@ -924,7 +904,7 @@ mod vs_ref {
                 r.lsp_mean_save.iter_mut().for_each(|v| *v = g.i16());
                 c.lsp_mean_save = r.lsp_mean_save;
             }
-            r.reset();
+            r = Default::default();
             let ret = unsafe { lsp_avg_reset(&mut c) };
             assert_eq!(ret, 0);
             assert_eq!(r.lsp_mean_save, c.lsp_mean_save, "lsp_avg_reset");
@@ -934,10 +914,10 @@ mod vs_ref {
                 } else {
                     std::array::from_fn(|_| g.i16())
                 };
-                let (mut ro, mut co) = (false, 0);
-                lsp_avg(&mut r, &lsp, &mut ro);
+                let (_ro, mut co) = (false, 0);
+                lsp_avg(&mut r, &lsp);
                 unsafe { c_lsp_avg(&mut c, lsp.as_ptr(), &mut co) };
-                assert_eq!(ro, co != 0, "lsp_avg ov seq {seq} call {call}");
+
                 assert_eq!(
                     r.lsp_mean_save, c.lsp_mean_save,
                     "lsp_avg seq {seq} call {call}"

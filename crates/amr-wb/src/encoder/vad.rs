@@ -404,13 +404,34 @@ fn level_calculation(
     extract_h(l_shl(l2, scale))
 }
 
+#[cfg(test)]
+mod reset {
+    use crate::{Dtx, Encoder, L_FRAME, Mode};
+
+    /// The public `reset` is a fresh encoder; the reset on a homing frame keeps `stat_count`, as
+    /// the reference's. The bitstreams of `tests/reset.rs` rarely show the difference.
+    #[test]
+    fn only_the_homing_reset_keeps_stat_count() {
+        let mut enc = Encoder::new(Dtx::On);
+        let noise: [i16; L_FRAME] = std::array::from_fn(|i| (i * i % 8191) as i16 - 4096);
+        for _ in 0..5 {
+            enc.encode(Mode::MD1265, &noise);
+        }
+        let count = enc.st.vad.stat_count;
+        assert_ne!(count, 0);
+        enc.encode(Mode::MD1265, &[crate::cnst::EHF_MASK; L_FRAME]);
+        assert_ne!(enc.st.vad.stat_count, 0, "homing");
+        enc.reset();
+        assert_eq!(enc.st.vad.stat_count, 0);
+    }
+}
+
 #[cfg(all(test, oracle))]
 #[allow(unsafe_code)]
 mod vs_ref {
     use super::*;
     use crate::encoder::filters::vs_ref::signal;
     use crate::testutil::Rng;
-    use ref26173_sys::with_ref;
 
     use ref26173_sys::{
         refwb_ilog2, refwb_wb_vad, refwb_wb_vad_exit, refwb_wb_vad_init,
@@ -419,12 +440,10 @@ mod vs_ref {
 
     #[test]
     fn ilog2_matches_reference() {
-        with_ref(|| {
-            for m in i16::MIN..=i16::MAX {
-                // SAFETY: a value function.
-                assert_eq!(ilog2(m), unsafe { refwb_ilog2(m) }, "ilog2 {m}");
-            }
-        });
+        for m in i16::MIN..=i16::MAX {
+            // SAFETY: a value function.
+            assert_eq!(ilog2(m), unsafe { refwb_ilog2(m) }, "ilog2 {m}");
+        }
     }
 
     /// Sequences of frames switching between silence, noise and loud classes (the VAD's
@@ -437,7 +456,7 @@ mod vs_ref {
             let mut st = VadState::new();
             let mut c: *mut VadState = std::ptr::null_mut();
             // SAFETY: init allocates the state, exit frees it.
-            with_ref(|| unsafe { refwb_wb_vad_init((&raw mut c).cast()) });
+            unsafe { refwb_wb_vad_init((&raw mut c).cast()) };
             for call in 0..400u64 {
                 let phase = (call / (5 + seq % 40)) % 5;
                 let mut x: [i16; FRAME_LEN] = match phase {
@@ -458,21 +477,19 @@ mod vs_ref {
                 };
                 let f = st.vad(&x);
                 st.tone_detection(g);
-                with_ref(|| {
-                    // SAFETY: a live state, a 256-sample frame.
-                    unsafe {
-                        assert_eq!(
-                            f,
-                            refwb_wb_vad(c.cast(), x.as_mut_ptr()),
-                            "wb_vad {seq} {call}"
-                        );
-                        refwb_wb_vad_tone_detection(c.cast(), g);
-                        assert_eq!(st, *c, "VadVars {seq} {call}");
-                    }
-                });
+                // SAFETY: a live state, a 256-sample frame.
+                unsafe {
+                    assert_eq!(
+                        f,
+                        refwb_wb_vad(c.cast(), x.as_mut_ptr()),
+                        "wb_vad {seq} {call}"
+                    );
+                    refwb_wb_vad_tone_detection(c.cast(), g);
+                    assert_eq!(st, *c, "VadVars {seq} {call}");
+                }
             }
             // SAFETY: frees the state from init.
-            with_ref(|| unsafe { refwb_wb_vad_exit((&raw mut c).cast()) });
+            unsafe { refwb_wb_vad_exit((&raw mut c).cast()) };
         }
     }
 }
